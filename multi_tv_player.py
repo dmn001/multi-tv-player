@@ -1160,6 +1160,13 @@ class MultiPlayerApp(QMainWindow):
                     SetClassLongPtr.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
                     
                 SetClassLongPtr(hwnd, GCLP_HBRBACKGROUND, GetStockObject(BLACK_BRUSH))
+
+                # 3. Paint the (hidden) caption black too, so no light pixels can leak at the top edge
+                from ctypes.wintypes import DWORD
+                DWMWA_CAPTION_COLOR = 35
+                caption = DWORD(0x00000000)
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, ctypes.byref(caption), ctypes.sizeof(caption))
+                self._set_fullscreen_frame(self.isFullScreen())
             except Exception as e:
                 print(f"Windows API hack failed: {e}")
 
@@ -1344,11 +1351,39 @@ class MultiPlayerApp(QMainWindow):
             if not self.isFullScreen():
                 self._was_maximized = self.isMaximized()
                 self.showFullScreen()
+                self._set_fullscreen_frame(True)
         else:
             if self.isFullScreen():
+                self._set_fullscreen_frame(False)
                 self.showNormal()
                 if getattr(self, '_was_maximized', False):
                     self.showMaximized()
+
+    def _set_fullscreen_frame(self, is_fs):
+        # Windows 11 keeps drawing its 1px DWM window border (light grey/white) and
+        # rounded corners even when the window covers the whole screen, which shows up
+        # as a white line along the top edge and in the top-left corner. Turn the
+        # border and corner rounding off while fullscreen and restore them afterwards.
+        if sys.platform != 'win32':
+            return
+        try:
+            import ctypes
+            from ctypes.wintypes import DWORD
+            hwnd = int(self.winId())
+            DWMWA_WINDOW_CORNER_PREFERENCE = 33
+            DWMWA_BORDER_COLOR = 34
+            DWMWCP_DEFAULT, DWMWCP_DONOTROUND = 0, 1
+            DWMWA_COLOR_DEFAULT, DWMWA_COLOR_NONE = 0xFFFFFFFF, 0xFFFFFFFE
+            attrs = (
+                (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND if is_fs else DWMWCP_DEFAULT),
+                (DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE if is_fs else DWMWA_COLOR_DEFAULT),
+            )
+            for attr, val in attrs:
+                v = DWORD(val)
+                # Returns an error HRESULT on Windows 10 (attributes unsupported) - harmless
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), ctypes.sizeof(v))
+        except Exception as e:
+            print(f"DWM fullscreen frame fix failed: {e}")
 
     def toggle_app_fullscreen(self):
         app_fs = getattr(self, 'app_fs_active', False)
