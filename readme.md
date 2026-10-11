@@ -13,9 +13,11 @@ A Python application to display multiple IPTV streams simultaneously using VLC. 
 * **Dynamic Grid Layout:** Play multiple VLC streams simultaneously in customizable grid layouts (e.g., 2x2, 3x3) defined via your configuration file.
 * **Live EPG Overlays:** Automatically fetches and displays live Electronic Program Guide (EPG) data (Program Name, Start/End Time, Channel Name) seamlessly at the bottom of each video feed.
 * **Single-Fullscreen & Scroll Surfing:** Double-click any channel in the grid to isolate it in full-screen. While in full-screen, **use your mouse scroll wheel** to surf up and down through the channels. Double-click again to return to the grid.
+* **Muted on Launch:** All channels start muted; click one (or press its number) to hear it.
 * **Instant Click-to-Mute:** Single-click any video to instantly toggle its audio (and mute all other streams). A clear "VOL" or "MUTE" indicator will flash to confirm your action. 
 * **Interactive Hover Controls:** Move your mouse over any feed to reveal quick actions: Mute, Subtitles, Screenshot, and Fullscreen toggles.
 * **Numpad Quick-Switch:** Press keys `1`–`9` to instantly isolate the corresponding channel, expanding it to full screen and soloing its audio.
+* **Background Unloading:** Watch one channel full screen for 5 minutes and the hidden channels are stopped to save bandwidth and tuners. They resume automatically when shown again (set `background_unload_minutes` in the config; `0` disables it).
 * **Global Control Panel:** A floating companion window provides system-wide toggles (Mute All, Unmute All, Subs, Combined Screenshots) and lets you instantly switch between your predefined channel groups.
 
 ⚠️ **Note:** This player currently only works on **Windows** (uses `widget.winId()` with `set_hwnd`, and the audio backend is Windows-specific).
@@ -49,10 +51,11 @@ pip install -r requirements.txt
 - `Up Arrow` – Unmute all players
 - `Down Arrow` – Mute all players
 - `S` – Toggle subtitles on/off all players  
+- `E` – Toggle the EPG (programme guide) overlays on/off (same as the "Toggle EPG" button)
 - `1`–`9` – Instantly isolate the specified player (fullscreen + solo audio). Press the same number again to return to the grid.
 - `0` / `F` / `F11` – Toggle True Borderless Fullscreen for the application window.
 - `Mouse Scroll Wheel` – (While in single-fullscreen mode) Surf up and down through the available channels.
-- `*` – Instantly close the application
+- `*` / `Ctrl+W` – Instantly close the application (or click the ✕ on the control panel)
 
 Screenshots are saved to: `~/Downloads/tvplayer_screenshots`
 Files are named with the timestamp and safe channel name. Combined screenshots merge the grid into one image.

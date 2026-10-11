@@ -164,6 +164,16 @@ class ChannelOverlay(QWidget):
         self._on_playing_cb = lambda e: self.playing_signal.emit()
         self.em.event_attach(vlc.EventType.MediaPlayerPlaying, self._on_playing_cb)
 
+    def detach_player(self):
+        # Stop VLC calling back into this overlay before its player is released
+        try:
+            if getattr(self, 'em', None) is not None:
+                self.em.event_detach(vlc.EventType.MediaPlayerPlaying)
+        except Exception:
+            pass
+        self.em = None
+        self.player = None
+
 
 class MuteOverlay(ChannelOverlay):
     def __init__(self, master_app, target_widget):
@@ -337,7 +347,16 @@ class OverlayControls(QWidget):
         QTimer.singleShot(3600, lambda: self.init_sub_timer.start(1000))
         self._sub_attempts = 0
 
+    def detach_player(self):
+        # Called before the VLC player is released so no pending timer touches it
+        self.init_sub_timer.stop()
+        self.hide_timer.stop()
+        self.player = None
+
     def _try_init_subs(self):
+        if self.player is None:
+            self.init_sub_timer.stop()
+            return
         self._sub_attempts += 1
         tracks = self.player.video_get_spu_description() or []
         valid_tracks = [t[0] for t in tracks if t[0] != -1]
@@ -359,8 +378,15 @@ class OverlayControls(QWidget):
             self.master_app.mute_overlays[self.index].show_icon(text)
 
     def set_mute_ui(self, muted):
+        self.desired_mute = bool(muted)
         self.player.audio_set_mute(muted)
         self.mute_btn.setText(f"{'🔇' if muted else '🔊'} [{'OFF' if muted else 'ON'}]")
+
+    def reapply_mute(self):
+        # VLC can ignore a mute set before the stream has started, so apply the
+        # chosen state again every time this player starts playing
+        if self.player is not None and hasattr(self, 'desired_mute'):
+            self.player.audio_set_mute(self.desired_mute)
 
     def toggle_subtitles(self):
         self.set_subtitles(not self.sub_state)
@@ -384,6 +410,8 @@ class OverlayControls(QWidget):
 
     def check_sub_state(self):
         # Called after a delay to sync state
+        if self.player is None:
+            return
         current_sub_id = self.player.video_get_spu()
         if current_sub_id != -1:
             self.sub_state = True
@@ -431,6 +459,7 @@ class OverlayControls(QWidget):
                 # Update the player media
                 media = self.master_app.create_media(channel_data[0], channel_data[1])
                 self.player.set_media(media)
+                media.release()  # player keeps its own reference
                 self.player.play()
                 
                 # Update the master_app's stream state
@@ -526,6 +555,7 @@ class OverlayControls(QWidget):
             # Update the player media
             media = self.master_app.create_media(channel_data[0], channel_data[1])
             self.player.set_media(media)
+            media.release()  # player keeps its own reference
             self.player.play()
             
             # Update the master_app's stream state
@@ -925,7 +955,8 @@ class EPGFetcher(QThread):
             except Exception as e:
                 print(f"EPG Fetch error: {e}")
                 
-            for _ in range(1):
+            # Re-download the guide every 5 seconds
+            for _ in range(5):
                 if not self.running: break
                 time.sleep(1)
 
@@ -984,6 +1015,15 @@ class MultiPlayerApp(QMainWindow):
         palette.setColor(self.backgroundRole(), Qt.black)
         self.setPalette(palette)
 
+        # Background unloading: after watching one channel full screen for a while,
+        # stop the hidden players so they stop using bandwidth / TVHeadend tuners.
+        # Set background_unload_minutes in the config to change the delay (0 = never).
+        self.bg_unload_delay_ms = int(float(self.config.get('background_unload_minutes', 5)) * 60 * 1000)
+        self.bg_unloaded = set()
+        self.bg_unload_timer = QTimer(self)
+        self.bg_unload_timer.setSingleShot(True)
+        self.bg_unload_timer.timeout.connect(self._unload_background_players)
+
         # Force VLC to use Direct3D11, as older renderers (Direct3D9) often create a 1px border
         self.instance = vlc.Instance('--quiet', '--network-caching=100', "--aout=directsound", "--vout=direct3d11", "--no-keyboard-events")
         self.setup_players(self.stream_groups[self.current_group_index])
@@ -991,6 +1031,7 @@ class MultiPlayerApp(QMainWindow):
         # Shortcuts
         QShortcut(QKeySequence("M"), self, self.handle_mute_toggle, context=Qt.ApplicationShortcut)
         QShortcut(QKeySequence("S"), self, self.handle_sub_toggle, context=Qt.ApplicationShortcut)
+        QShortcut(QKeySequence("E"), self, self.toggle_epg, context=Qt.ApplicationShortcut)
         for i in range(1, 10):
             QShortcut(QKeySequence(str(i)), self, lambda checked=False, idx=i-1: self.handle_number_shortcut(idx), context=Qt.ApplicationShortcut)
             
@@ -1276,6 +1317,7 @@ class MultiPlayerApp(QMainWindow):
                 # Switch the video player
                 media = self.create_media(next_channel_data[0], next_channel_data[1])
                 self.players[video_index].set_media(media)
+                media.release()  # player keeps its own reference
                 self.players[video_index].play()
                 
                 # Update the stream array
@@ -1435,8 +1477,13 @@ class MultiPlayerApp(QMainWindow):
                 self.update_window_state()
 
     def handle_escape(self):
+        # Esc steps back one level: single channel -> grid, full-screen grid -> window
         if self.single_fs_active:
             self.toggle_single_fullscreen(self.single_fs_index)
+        elif getattr(self, 'app_fs_active', False):
+            self.app_fs_active = False
+            self.fs_grid_direction_up = True
+            self.update_window_state()
 
     def toggle_single_fullscreen(self, index):
         self.setUpdatesEnabled(False)
@@ -1497,12 +1544,47 @@ class MultiPlayerApp(QMainWindow):
             self.update_window_state()
             
         self.setUpdatesEnabled(True)
+        self._update_background_unload()
         
         for delay in (10, 50, 200, 500):
             QTimer.singleShot(delay, lambda: [o.update_position() for o in self.overlays])
             QTimer.singleShot(delay, lambda: [c.update_position() for c in getattr(self, 'channel_overlays', [])])
             QTimer.singleShot(delay, lambda: [m.update_position() for m in getattr(self, 'mute_overlays', [])])
             QTimer.singleShot(delay, lambda: [e.update_position() for e in getattr(self, 'epg_overlays', [])])
+
+    def _update_background_unload(self):
+        if self.single_fs_active:
+            # The channel now on screen must be playing; restart the countdown for the rest
+            self._reload_player(self.single_fs_index)
+            if self.bg_unload_delay_ms > 0:
+                self.bg_unload_timer.start(self.bg_unload_delay_ms)
+        else:
+            # Back to the grid: bring every unloaded player back, slightly staggered
+            self.bg_unload_timer.stop()
+            step = 0 if os.path.exists(".fastboot") else 250
+            for k, i in enumerate(sorted(self.bg_unloaded)):
+                QTimer.singleShot(k * step, lambda i=i: self._reload_player(i))
+
+    def _unload_background_players(self):
+        if not self.single_fs_active:
+            return
+        newly = [i for i in range(len(self.players)) if i != self.single_fs_index and i not in self.bg_unloaded]
+        for i in newly:
+            self.players[i].stop()
+            self.bg_unloaded.add(i)
+        if newly:
+            print(f"Unloaded {len(newly)} background players after {self.bg_unload_delay_ms // 60000} min on one channel")
+
+    def _reload_player(self, i):
+        if i not in self.bg_unloaded or i >= len(self.players):
+            return
+        self.bg_unloaded.discard(i)
+        self.players[i].play()
+        # Subtitle track selection is lost on stop, so re-enable it once the stream is back
+        overlay = self.overlays[i]
+        if overlay.sub_state and overlay.player is not None:
+            overlay._sub_attempts = 0
+            overlay.init_sub_timer.start(1000)
 
     def on_epg_data_ready(self, data):
         self.epg_data = data
@@ -1529,10 +1611,38 @@ class MultiPlayerApp(QMainWindow):
             for o in self.epg_overlays: 
                 o.fade_in()
 
+    def _release_players(self):
+        # Stop and free every VLC player. Overlays are detached first so no VLC
+        # callback or pending Qt timer can touch a player after it is released.
+        for overlay in self.overlays:
+            overlay.detach_player()
+        for chan_overlay in self.channel_overlays:
+            chan_overlay.detach_player()
+        for player in self.players:
+            try:
+                player.stop()
+                player.release()
+            except Exception as e:
+                print(f"Error releasing player: {e}")
+        self.players.clear()
+
     def closeEvent(self, event):
+        # Hide straight away so closing feels instant while VLC shuts down
+        self.hide()
+        if hasattr(self, 'controls_window'):
+            self.controls_window.hide()
+        self.hover_timer.stop()
+        self.bg_unload_timer.stop()
+        if hasattr(self, 'load_timer'):
+            self.load_timer.stop()
         if hasattr(self, 'epg_fetcher'):
             self.epg_fetcher.running = False
             self.epg_fetcher.wait(1000)
+        self._release_players()
+        try:
+            self.instance.release()
+        except Exception as e:
+            print(f"Error releasing VLC instance: {e}")
         super().closeEvent(event)
 
     def load_channels_from_url(self):
@@ -1574,8 +1684,9 @@ class MultiPlayerApp(QMainWindow):
 
     def setup_players(self, streams):
         self.epg_mode = 'hover'
-        for player in self.players:
-            player.stop()
+        self.bg_unload_timer.stop()
+        self.bg_unloaded.clear()
+        self._release_players()
         for video in self.videos:
             self.grid_layout.removeWidget(video)
             video.deleteLater()
@@ -1610,6 +1721,7 @@ class MultiPlayerApp(QMainWindow):
             player = self.instance.media_player_new()
             media = self.create_media(name, url)
             player.set_media(media)
+            media.release()  # player keeps its own reference
             self.players.append(player)
 
             video_widget = QFrame(self)
@@ -1651,8 +1763,10 @@ class MultiPlayerApp(QMainWindow):
             mute_overlay = MuteOverlay(self, video_widget)
             self.mute_overlays.append(mute_overlay)
             
-            should_mute = False
+            # Everything starts muted; click a channel (or press its number) to hear it
+            should_mute = True
             overlay.set_mute_ui(should_mute)
+            chan_overlay.playing_signal.connect(overlay.reapply_mute)
             
             QTimer.singleShot(1000, overlay.check_sub_state)
             
@@ -1824,21 +1938,26 @@ class MultiPlayerApp(QMainWindow):
             filename = self._generate_safe_filename(channel_name, timestamp)
             filepath = downloads / filename
             if self._take_snapshot(player, filepath):
-                img = Image.open(filepath)
-                snapshots.append(img)
+                with Image.open(filepath) as im:
+                    snapshots.append((i, im.convert("RGB")))
                 temp_files.append(filepath)
         if not snapshots: return
         num_images = len(snapshots)
         cols = self.grid_cols
-        rows = (num_images + cols - 1) // cols
+        rows = (len(self.players) + cols - 1) // cols
         if num_images == 1:
             print(f"Screenshot saved at {temp_files[0]}")
             return
-        width, height = snapshots[0].size
+        # Channels can differ in resolution (e.g. SD vs HD), so scale every snapshot to the
+        # largest one - otherwise tiles get cropped or leave gaps. Each tile keeps its grid
+        # slot, so a failed snapshot leaves a black tile instead of shifting the others.
+        width, height = max((img.size for _, img in snapshots), key=lambda sz: sz[0] * sz[1])
         combined_img = Image.new('RGB', (width * cols, height * rows))
-        for idx, img in enumerate(snapshots):
-            x = (idx % cols) * width
-            y = (idx // cols) * height
+        for slot, img in snapshots:
+            if img.size != (width, height):
+                img = img.resize((width, height), Image.LANCZOS)
+            x = (slot % cols) * width
+            y = (slot // cols) * height
             combined_img.paste(img, (x, y))
         combined_filename = downloads / f"{timestamp}_combined_grid.jpg"
         combined_img.save(combined_filename, "JPEG", quality=90)
@@ -1988,6 +2107,17 @@ class ControlsWindow(QWidget):
 
     def build_controls_ui(self):
         buttons = []
+
+        # 0. X button (top-right) - closes the whole app, same as * / Ctrl+W
+        exit_btn = QPushButton("✕")
+        exit_btn.setToolTip("Exit")
+        exit_btn.setFixedSize(26, 26)
+        exit_btn.setStyleSheet("""
+            QPushButton { padding: 0px; font-size: 14px; }
+            QPushButton:hover { background-color: rgba(200, 30, 30, 255); border: 1px solid #ff5555; color: white; }
+        """)
+        exit_btn.clicked.connect(self.master_app.close)
+        self.layout.addWidget(exit_btn, 0, 1, Qt.AlignRight)
         
         # 1. Global actions
         global_actions = [
@@ -2014,7 +2144,7 @@ class ControlsWindow(QWidget):
             
         # Layout in 2 columns
         for i, btn in enumerate(buttons):
-            row = i // 2
+            row = i // 2 + 1  # row 0 holds the X button
             col = i % 2
             self.layout.addWidget(btn, row, col)
             
