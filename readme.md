@@ -17,6 +17,7 @@ A Python application to display multiple IPTV streams simultaneously using VLC. 
 * **Instant Click-to-Mute:** Single-click any video to instantly toggle its audio (and mute all other streams). A clear "VOL" or "MUTE" indicator will flash to confirm your action. 
 * **Interactive Hover Controls:** Move your mouse over any feed to reveal quick actions: Mute, Subtitles, Screenshot, and Fullscreen toggles.
 * **Numpad Quick-Switch:** Press keys `1`–`9` to instantly isolate the corresponding channel, expanding it to full screen and soloing its audio.
+* **Instant Group Switching:** Channels shared between groups keep playing and just move to their new spot (e.g. 3x3 → 2x2), and 1x1 takes over the first tile as-is. Channels a group drops keep playing hidden for a minute, so switching straight back is instant too.
 * **Background Unloading:** Watch one channel full screen for 5 minutes and the hidden channels are stopped to save bandwidth and tuners. They resume automatically when shown again (set `background_unload_minutes` in the config; `0` disables it).
 * **Global Control Panel:** A floating companion window provides system-wide toggles (Mute All, Unmute All, Subs, Combined Screenshots) and lets you instantly switch between your predefined channel groups.
 

@@ -1024,6 +1024,12 @@ class MultiPlayerApp(QMainWindow):
         self.bg_unload_timer.setSingleShot(True)
         self.bg_unload_timer.timeout.connect(self._unload_background_players)
 
+        # Warm pool: tiles dropped by a group switch keep playing (hidden, muted) for a
+        # minute, so switching back to a group that uses them again is instant
+        self.warm_pool = []
+        self.warm_timer = QTimer(self)
+        self.warm_timer.timeout.connect(self._expire_warm_pool)
+
         # Force VLC to use Direct3D11, as older renderers (Direct3D9) often create a 1px border
         self.instance = vlc.Instance('--quiet', '--network-caching=100', "--aout=directsound", "--vout=direct3d11", "--no-keyboard-events")
         self.setup_players(self.stream_groups[self.current_group_index])
@@ -1614,6 +1620,10 @@ class MultiPlayerApp(QMainWindow):
     def _release_players(self):
         # Stop and free every VLC player. Overlays are detached first so no VLC
         # callback or pending Qt timer can touch a player after it is released.
+        self.warm_timer.stop()
+        for entry in self.warm_pool:
+            self._destroy_tile(entry['tile'])
+        self.warm_pool.clear()
         for overlay in self.overlays:
             overlay.detach_player()
         for chan_overlay in self.channel_overlays:
@@ -1682,30 +1692,147 @@ class MultiPlayerApp(QMainWindow):
             media.add_option('network-caching=500')
         return media
 
-    def setup_players(self, streams):
-        self.epg_mode = 'hover'
+    WARM_POOL_SECONDS = 60
+
+    def _tile(self, i):
+        from types import SimpleNamespace
+        return SimpleNamespace(player=self.players[i], video=self.videos[i], overlay=self.overlays[i],
+                               epg=self.epg_overlays[i], chan=self.channel_overlays[i], mute=self.mute_overlays[i])
+
+    def _create_tile(self, i, name, url):
+        from types import SimpleNamespace
+        player = self.instance.media_player_new()
+        media = self.create_media(name, url)
+        player.set_media(media)
+        media.release()  # player keeps its own reference
+
+        video_widget = QFrame(self)
+        video_widget.setFrameShape(QFrame.NoFrame)
+        video_widget.setStyleSheet("background-color: black; border: none;")
+        # Add to the grid (which reparents it) BEFORE VLC gets its window handle
+        self.grid_layout.addWidget(video_widget, i // self.grid_cols, i % self.grid_cols)
+        
+        # Important: set event filter on video frame too to catch resizes
+        video_widget.installEventFilter(self)
+        self.set_vlc_video_widget(player, video_widget)
+        
+        # Disable VLC's native mouse handling so Qt can receive double clicks
+        player.video_set_mouse_input(False)
+        player.video_set_key_input(False)
+        
+        overlay = OverlayControls(self, video_widget, player, i)
+        
+        epg_overlay = EPGOverlay(self, video_widget, name)
+        if hasattr(self, 'epg_data') and name in self.epg_data:
+            epg_overlay.update_data(self.epg_data[name])
+        
+        channel_number = self.stream_groups_numbers[self.current_group_index][i]
+        
+        # User requested hardcoded display overrides for the first 6 channels
+        # Grid Top Row: 24, 109, 63
+        # Grid Second Row: 87, 18, 247
+        override_numbers = ["24", "109", "63", "87", "18", "247"]
+        initial_override = None
+        if not os.path.exists(".fastboot") and i < len(override_numbers):
+            initial_override = override_numbers[i]
+            
+        chan_overlay = ChannelOverlay(self, video_widget, channel_number, initial_override)
+        chan_overlay.attach_player(player)
+        
+        mute_overlay = MuteOverlay(self, video_widget)
+        
+        # Everything starts muted; click a channel (or press its number) to hear it
+        should_mute = True
+        overlay.set_mute_ui(should_mute)
+        chan_overlay.playing_signal.connect(overlay.reapply_mute)
+        
+        QTimer.singleShot(1000, overlay.check_sub_state)
+        return SimpleNamespace(player=player, video=video_widget, overlay=overlay,
+                               epg=epg_overlay, chan=chan_overlay, mute=mute_overlay)
+
+    def _hide_tile_overlays(self, tile):
+        tile.overlay.hide_instantly()
+        tile.epg.hide_instantly()
+        for o in (tile.chan, tile.mute):
+            o.hide_timer.stop()
+            o.anim_group.stop()
+            o.hide()
+
+    def _destroy_tile(self, tile):
+        tile.overlay.detach_player()
+        tile.chan.detach_player()
+        try:
+            tile.player.stop()
+            tile.player.release()
+        except Exception as e:
+            print(f"Error releasing player: {e}")
+        self.grid_layout.removeWidget(tile.video)
+        for w in (tile.video, tile.overlay, tile.epg, tile.chan, tile.mute):
+            w.deleteLater()
+
+    def _park_tile(self, tile, stream):
+        # Keep a dropped tile playing (hidden + muted) so switching back is instant
+        import time
+        self.grid_layout.removeWidget(tile.video)
+        tile.video.hide()
+        self._hide_tile_overlays(tile)
+        tile.overlay.set_mute_ui(True)
+        self.warm_pool.append({'url': stream[1], 'tile': tile, 'expires': time.time() + self.WARM_POOL_SECONDS})
+        if not self.warm_timer.isActive():
+            self.warm_timer.start(5000)
+
+    def _expire_warm_pool(self):
+        import time
+        now = time.time()
+        for entry in [e for e in self.warm_pool if e['expires'] <= now]:
+            self.warm_pool.remove(entry)
+            self._destroy_tile(entry['tile'])
+        if not self.warm_pool:
+            self.warm_timer.stop()
+
+    def setup_players(self, streams, old_streams=None):
+        # Tiles (player + video + overlays) already showing a channel the new group
+        # needs are reused and just moved, so those streams don't reload.
+        old_tiles = [self._tile(i) for i in range(len(self.players))]
+        old_streams = list(old_streams or [])
+        cold = set(self.bg_unloaded)                        # stopped by background unloading
+        not_started = set(getattr(self, 'load_queue', []))  # still waiting in the staggered load
         self.bg_unload_timer.stop()
         self.bg_unloaded.clear()
-        self._release_players()
+        if hasattr(self, 'load_timer'):
+            self.load_timer.stop()
+        self.load_queue = []
+
+        # Match each slot of the new group to an existing tile: current grid first, then warm pool
+        unused = list(range(len(old_tiles)))
+        sources = []
+        for name, url in streams:
+            src = None
+            for i in unused:
+                if i < len(old_streams) and old_streams[i][1] == url:
+                    src = ('grid', i)
+                    unused.remove(i)
+                    break
+            if src is None:
+                for entry in self.warm_pool:
+                    if entry['url'] == url:
+                        src = ('pool', entry)
+                        self.warm_pool.remove(entry)
+                        break
+            sources.append(src)
+
+        # Old tiles the new group doesn't use: keep playing ones warm for a minute, free the rest
+        for i in unused:
+            if i < len(old_streams) and i not in cold and i not in not_started:
+                self._park_tile(old_tiles[i], old_streams[i])
+            else:
+                self._destroy_tile(old_tiles[i])
+
         for video in self.videos:
             self.grid_layout.removeWidget(video)
-            video.deleteLater()
-        for overlay in self.overlays:
-            overlay.deleteLater()
-        for chan_overlay in self.channel_overlays:
-            chan_overlay.deleteLater()
-        for mute_overlay in self.mute_overlays:
-            mute_overlay.deleteLater()
-        for epg_overlay in getattr(self, 'epg_overlays', []):
-            epg_overlay.deleteLater()
-            
-        self.videos.clear()
-        self.players.clear()
-        self.overlays.clear()
-        self.channel_overlays.clear()
-        self.mute_overlays.clear()
-        self.epg_overlays.clear()
-        
+        self.players, self.videos, self.overlays = [], [], []
+        self.channel_overlays, self.mute_overlays, self.epg_overlays = [], [], []
+
         self.single_fs_active = False
         self.single_fs_index = -1
 
@@ -1717,80 +1844,79 @@ class MultiPlayerApp(QMainWindow):
         else:
             self.grid_rows, self.grid_cols = 3, 3
 
-        for i, (name,url) in enumerate(streams):
-            player = self.instance.media_player_new()
-            media = self.create_media(name, url)
-            player.set_media(media)
-            media.release()  # player keeps its own reference
-            self.players.append(player)
+        new_indices = []   # tiles that still need play() through the staggered load
+        reused = []
+        remap = {}         # old grid index -> new grid index
+        for j, ((name, url), src) in enumerate(zip(streams, sources)):
+            if src is None:
+                tile = self._create_tile(j, name, url)
+                new_indices.append(j)
+            else:
+                if src[0] == 'grid':
+                    i = src[1]
+                    tile = old_tiles[i]
+                    remap[i] = j
+                    if i in not_started:
+                        new_indices.append(j)
+                    elif i in cold:
+                        tile.player.play()
+                        if tile.overlay.sub_state:
+                            tile.overlay._sub_attempts = 0
+                            tile.overlay.init_sub_timer.start(1000)
+                else:
+                    tile = src[1]['tile']
+                reused.append(tile)
+            tile.overlay.index = j
+            self.players.append(tile.player)
+            self.videos.append(tile.video)
+            self.overlays.append(tile.overlay)
+            self.epg_overlays.append(tile.epg)
+            self.channel_overlays.append(tile.chan)
+            self.mute_overlays.append(tile.mute)
+            if src is not None:  # new tiles were added to the grid in _create_tile
+                self.grid_layout.addWidget(tile.video, j // self.grid_cols, j % self.grid_cols)
+            tile.video.show()
 
-            video_widget = QFrame(self)
-            video_widget.setFrameShape(QFrame.NoFrame)
-            video_widget.setStyleSheet("background-color: black; border: none;")
-            self.grid_layout.addWidget(video_widget, i // self.grid_cols, i % self.grid_cols)
-            self.videos.append(video_widget)
-            
-            # Important: set event filter on video frame too to catch resizes
-            video_widget.installEventFilter(self)
-            self.set_vlc_video_widget(player, video_widget)
-            
-            # Disable VLC's native mouse handling so Qt can receive double clicks
-            player.video_set_mouse_input(False)
-            player.video_set_key_input(False)
-            
-            overlay = OverlayControls(self, video_widget, player, i)
-            self.overlays.append(overlay)
-            
-            epg_overlay = EPGOverlay(self, video_widget, name)
-            if hasattr(self, 'epg_data') and name in self.epg_data:
-                epg_overlay.update_data(self.epg_data[name])
-            self.epg_overlays.append(epg_overlay)
-            
-            channel_number = self.stream_groups_numbers[self.current_group_index][i]
-            
-            # User requested hardcoded display overrides for the first 6 channels
-            # Grid Top Row: 24, 109, 63
-            # Grid Second Row: 87, 18, 247
-            override_numbers = ["24", "109", "63", "87", "18", "247"]
-            initial_override = None
-            if not os.path.exists(".fastboot") and i < len(override_numbers):
-                initial_override = override_numbers[i]
-                
-            chan_overlay = ChannelOverlay(self, video_widget, channel_number, initial_override)
-            chan_overlay.attach_player(player)
-            self.channel_overlays.append(chan_overlay)
-            
-            mute_overlay = MuteOverlay(self, video_widget)
-            self.mute_overlays.append(mute_overlay)
-            
-            # Everything starts muted; click a channel (or press its number) to hear it
-            should_mute = True
-            overlay.set_mute_ui(should_mute)
-            chan_overlay.playing_signal.connect(overlay.reapply_mute)
-            
-            QTimer.singleShot(1000, overlay.check_sub_state)
-            
-        # Staggered loading
-        load_order_1_based = [5, 1, 3, 2, 4, 6, 7, 8, 9]
-        self.load_queue = [x - 1 for x in load_order_1_based if (x - 1) < num_streams]
-        for i in range(num_streams):
-            if i not in self.load_queue:
-                self.load_queue.append(i)
-                
-        if not hasattr(self, 'load_timer'):
-            self.load_timer = QTimer(self)
-            self.load_timer.timeout.connect(self._load_next_stream)
-        
-        if os.path.exists(".fastboot"):
-            self.load_timer.setInterval(0)
-        else:
-            self.load_timer.setInterval(1000)
-            
-        # Start the first stream immediately, and the timer will handle the rest
-        self.load_timer.stop()
-        self._load_next_stream()
-        self.load_timer.start()
-        
+        # Keep remembered positions pointing at the same tiles
+        if getattr(self, 'last_unmuted_index', None) is not None:
+            if self.last_unmuted_index in remap:
+                self.last_unmuted_index = remap[self.last_unmuted_index]
+            else:
+                del self.last_unmuted_index
+        self.last_single_fs_index = remap.get(getattr(self, 'last_single_fs_index', 0), 0)
+
+        # Reused tiles: flash their channel numbers and restore locked EPG overlays
+        for tile in reused:
+            tile.chan.show_number()
+            if getattr(self, 'epg_mode', 'hover') == 'locked' and tile.epg.windowOpacity() == 0.0:
+                tile.epg.fade_in()
+
+        if new_indices:
+            self.epg_mode = 'hover'
+            # Staggered loading
+            load_order_1_based = [5, 1, 3, 2, 4, 6, 7, 8, 9]
+            self.load_queue = [x - 1 for x in load_order_1_based if (x - 1) in new_indices]
+            self.load_queue += [j for j in new_indices if j not in self.load_queue]
+
+            if not hasattr(self, 'load_timer'):
+                self.load_timer = QTimer(self)
+                self.load_timer.timeout.connect(self._load_next_stream)
+
+            if os.path.exists(".fastboot"):
+                self.load_timer.setInterval(0)
+            else:
+                self.load_timer.setInterval(1000)
+
+            # Start the first stream immediately, and the timer will handle the rest
+            self._load_next_stream()
+            self.load_timer.start()
+
+        for delay in (10, 50, 200, 500):
+            QTimer.singleShot(delay, lambda: [o.update_position() for o in self.overlays])
+            QTimer.singleShot(delay, lambda: [c.update_position() for c in self.channel_overlays])
+            QTimer.singleShot(delay, lambda: [m.update_position() for m in self.mute_overlays])
+            QTimer.singleShot(delay, lambda: [e.update_position() for e in self.epg_overlays])
+
         if hasattr(self, 'controls_window'):
             self.controls_window.raise_()
 
@@ -1844,11 +1970,15 @@ class MultiPlayerApp(QMainWindow):
         if 0 <= group_index < len(self.stream_groups):
             if group_index == self.current_group_index:
                 return
+            old_streams = self.stream_groups[self.current_group_index]
             self.current_group_index = group_index
             print(f"Switched to group {group_index}")
             import copy
             self.stream_groups[group_index] = copy.deepcopy(self.original_stream_groups[group_index])
-            self.setup_players(self.stream_groups[group_index])
+            # 1x1 just takes over the first tile as it is (whatever it is showing) - instant
+            if self.all_groups_labels[group_index] == '1x1' and old_streams:
+                self.stream_groups[group_index] = [old_streams[0]]
+            self.setup_players(self.stream_groups[group_index], old_streams)
             QTimer.singleShot(1000, self.subs_all_on)
 
     # --- Global Actions ---
