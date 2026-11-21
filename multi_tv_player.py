@@ -1,6 +1,9 @@
 import sys
 import os
 import math
+import time
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from datetime import datetime
 import requests
@@ -21,7 +24,10 @@ from PySide6.QtCore import (
     Qt, QTimer, QObject, QEvent, QPropertyAnimation, QPoint,
     QParallelAnimationGroup, QRect, Signal
 )
-from PySide6.QtGui import QGuiApplication, QKeySequence, QShortcut, QKeyEvent, QCursor, QPainter
+from PySide6.QtGui import (
+    QGuiApplication, QKeySequence, QShortcut, QKeyEvent, QCursor, QPainter,
+    QStandardItemModel, QStandardItem
+)
 
 # --- Configuration Loading Function ---
 def load_config(config_filename="config.yaml", example_config_filename="example_config.yaml"):
@@ -294,26 +300,14 @@ class OverlayControls(QWidget):
             }
         """)
         
-        try:
-            sorted_channels = sorted(
-                self.master_app.channels_by_number.items(), 
-                key=lambda item: int(item[0]) if str(item[0]).isdigit() else 999999
-            )
-        except Exception:
-            sorted_channels = self.master_app.channels_by_number.items()
-            
-        for num, data in sorted_channels:
-            name, url = data
-            self.channel_dropdown.addItem(f"{num} - {name}", str(num))
+        self.channel_dropdown.setModel(self.master_app.channel_dropdown_model)
             
         current_streams = self.master_app.stream_groups[self.master_app.current_group_index]
         if self.index < len(current_streams):
             current_url = current_streams[self.index][1]
-            for idx in range(self.channel_dropdown.count()):
-                num = self.channel_dropdown.itemData(idx)
-                if num in self.master_app.channels_by_number and self.master_app.channels_by_number[num][1] == current_url:
-                    self.channel_dropdown.setCurrentIndex(idx)
-                    break
+            row = self.master_app._channel_url_to_row.get(current_url)
+            if row is not None:
+                self.channel_dropdown.setCurrentIndex(row)
                     
         self.channel_dropdown.currentIndexChanged.connect(self.on_channel_dropdown_changed)
         
@@ -325,9 +319,6 @@ class OverlayControls(QWidget):
         layout.addWidget(self.channel_dropdown)
         layout.addWidget(self.prev_btn)
         layout.addWidget(self.next_btn)
-        
-        if hasattr(self.master_app, 'epg_data'):
-            self.update_epg_labels(self.master_app.epg_data)
         
         self.anim = QPropertyAnimation(self, b"windowOpacity")
         self.anim.setDuration(250)
@@ -488,31 +479,12 @@ class OverlayControls(QWidget):
                     
                 # Update Dropdown UI
                 self.channel_dropdown.blockSignals(True)
-                for idx in range(self.channel_dropdown.count()):
-                    num = self.channel_dropdown.itemData(idx)
-                    if num == str(channel_num):
-                        self.channel_dropdown.setCurrentIndex(idx)
-                        break
+                row = self.master_app._channel_num_to_row.get(str(channel_num))
+                if row is not None:
+                    self.channel_dropdown.setCurrentIndex(row)
                 self.channel_dropdown.blockSignals(False)
         except Exception as e:
             print(f"Error picking random channel: {e}")
-
-    def update_epg_labels(self, epg_data):
-        self.channel_dropdown.blockSignals(True)
-        for idx in range(self.channel_dropdown.count()):
-            channel_num = self.channel_dropdown.itemData(idx)
-            channel_data = self.master_app.channels_by_number.get(str(channel_num))
-            if channel_data:
-                channel_name = channel_data[0]
-                show_info = epg_data.get(channel_name, {})
-                now_title = show_info.get('now_title', '')
-                
-                if now_title and now_title != "No Title":
-                    new_text = f"{channel_num} - {channel_name} ({now_title})"
-                else:
-                    new_text = f"{channel_num} - {channel_name}"
-                self.channel_dropdown.setItemText(idx, new_text)
-        self.channel_dropdown.blockSignals(False)
 
     def update_position(self):
         if not self.target_widget.isVisible() or self.target_widget.width() == 0:
@@ -528,17 +500,19 @@ class OverlayControls(QWidget):
 
     def fade_in(self):
         self.hide_timer.stop()
-        self.update_position()
+        is_fading_in = self.anim.state() == QPropertyAnimation.Running and self.anim.endValue() == 1.0
+        if self.isVisible() and (self.windowOpacity() >= 1.0 or is_fading_in):
+            return
         
         self.channel_dropdown.setVisible(True)
         self.rand_btn.setVisible(len(self.master_app.players) == 1)
         self.prev_btn.setVisible(True)
         self.next_btn.setVisible(True)
+        self.update_position()
         
         self.show()
         self.raise_()
         
-        is_fading_in = self.anim.state() == QPropertyAnimation.Running and self.anim.endValue() == 1.0
         if self.windowOpacity() < 1.0 and not is_fading_in:
             self.anim.stop()
             self.anim.setStartValue(self.windowOpacity())
@@ -866,12 +840,14 @@ class EPGOverlay(QWidget):
     def fade_in(self):
         if not getattr(self.master_app, 'show_epg_overlays', True):
             return
+        is_fading_in = self.anim.state() == QPropertyAnimation.Running and self.anim.endValue() == 1.0
+        if self.isVisible() and (self.windowOpacity() >= 1.0 or is_fading_in):
+            return
             
         self.show()
         self.update_position()
         self.raise_()
         
-        is_fading_in = self.anim.state() == QPropertyAnimation.Running and self.anim.endValue() == 1.0
         if self.windowOpacity() < 1.0 and not is_fading_in:
             self.anim.stop()
             self.anim.setStartValue(self.windowOpacity())
@@ -896,6 +872,11 @@ class EPGFetcher(QThread):
         super().__init__()
         self.tvh_url = tvh_url
         self.running = True
+        self._stop_event = threading.Event()
+        
+    def stop(self):
+        self.running = False
+        self._stop_event.set()
         
     def format_time(self, ts):
         return datetime.fromtimestamp(ts).strftime('%H:%M')
@@ -909,56 +890,57 @@ class EPGFetcher(QThread):
         return '[' + '=' * progress + '>' + '.' * (length - progress - 1) + ']'
         
     def run(self):
-        import time, requests
-        while self.running:
-            try:
-                url = f"{self.tvh_url}/api/epg/events/grid"
-                resp = requests.get(url, params={"start": 0, "limit": 1000}, timeout=5)
-                if resp.status_code == 200:
-                    epg_data = resp.json().get('entries', [])
-                    now = int(time.time())
-                    
-                    channel_data = {}
-                    for event in epg_data:
-                        cname = event.get('channelName', '')
-                        if cname not in channel_data:
-                            channel_data[cname] = []
-                        channel_data[cname].append(event)
+        url = f"{self.tvh_url}/api/epg/events/grid"
+        with requests.Session() as session:
+            while self.running:
+                try:
+                    resp = session.get(url, params={"start": 0, "limit": 1000}, timeout=5)
+                    if resp.status_code == 200 and self.running:
+                        epg_data = resp.json().get('entries', [])
+                        now = int(time.time())
                         
-                    parsed_epg = {}
-                    for cname, events in channel_data.items():
-                        events.sort(key=lambda e: e['start'])
-                        now_event, next_event = None, None
-                        for i, e in enumerate(events):
-                            if e['start'] <= now < e['stop']:
-                                now_event = e
-                                if i + 1 < len(events):
-                                    next_event = events[i + 1]
-                                break
-                            elif e['start'] > now and next_event is None:
-                                next_event = e
-                                
-                        if now_event or next_event:
-                            parsed_epg[cname] = {}
-                            if now_event:
-                                parsed_epg[cname]['now_title'] = now_event.get('title', 'No Title')
-                                parsed_epg[cname]['now_time'] = f"{self.format_time(now_event['start'])} - {self.format_time(now_event['stop'])}"
-                                parsed_epg[cname]['desc'] = now_event.get('subtitle', '') or now_event.get('description', '')
-                                parsed_epg[cname]['start_ts'] = now_event['start']
-                                parsed_epg[cname]['stop_ts'] = now_event['stop']
-                                parsed_epg[cname]['progress'] = self.progress_bar(now_event['start'], now_event['stop'], now)
-                            if next_event:
-                                parsed_epg[cname]['next_title'] = next_event.get('title', 'No Title')
-                                parsed_epg[cname]['next_time'] = f"{self.format_time(next_event['start'])} - {self.format_time(next_event['stop'])}"
-                                
-                    self.data_ready.emit(parsed_epg)
-            except Exception as e:
-                print(f"EPG Fetch error: {e}")
-                
-            # Re-download the guide every 5 seconds
-            for _ in range(5):
-                if not self.running: break
-                time.sleep(1)
+                        channel_data = {}
+                        for event in epg_data:
+                            cname = event.get('channelName', '')
+                            if cname not in channel_data:
+                                channel_data[cname] = []
+                            channel_data[cname].append(event)
+                            
+                        parsed_epg = {}
+                        for cname, events in channel_data.items():
+                            events.sort(key=lambda e: e['start'])
+                            now_event, next_event = None, None
+                            for i, e in enumerate(events):
+                                if e['start'] <= now < e['stop']:
+                                    now_event = e
+                                    if i + 1 < len(events):
+                                        next_event = events[i + 1]
+                                    break
+                                elif e['start'] > now and next_event is None:
+                                    next_event = e
+                                    
+                            if now_event or next_event:
+                                parsed_epg[cname] = {}
+                                if now_event:
+                                    parsed_epg[cname]['now_title'] = now_event.get('title', 'No Title')
+                                    parsed_epg[cname]['now_time'] = f"{self.format_time(now_event['start'])} - {self.format_time(now_event['stop'])}"
+                                    parsed_epg[cname]['desc'] = now_event.get('subtitle', '') or now_event.get('description', '')
+                                    parsed_epg[cname]['start_ts'] = now_event['start']
+                                    parsed_epg[cname]['stop_ts'] = now_event['stop']
+                                    parsed_epg[cname]['progress'] = self.progress_bar(now_event['start'], now_event['stop'], now)
+                                if next_event:
+                                    parsed_epg[cname]['next_title'] = next_event.get('title', 'No Title')
+                                    parsed_epg[cname]['next_time'] = f"{self.format_time(next_event['start'])} - {self.format_time(next_event['stop'])}"
+                                    
+                        if self.running:
+                            self.data_ready.emit(parsed_epg)
+                except Exception as e:
+                    if self.running:
+                        print(f"EPG Fetch error: {e}")
+                    
+                # Re-download the guide every 5 seconds (wakes immediately on stop)
+                if self._stop_event.wait(5):
+                    break
 
 
 class MultiPlayerApp(QMainWindow):
@@ -1000,6 +982,7 @@ class MultiPlayerApp(QMainWindow):
 
         self.config = config
         self.load_channels_from_url()
+        self._build_channel_dropdown_model()
 
         self.stream_groups_numbers = list(self.config['stream_groups'].values())
         self.all_groups_labels = list(self.config['stream_groups'].keys())
@@ -1056,57 +1039,83 @@ class MultiPlayerApp(QMainWindow):
         # Default main window size to 1080p instead of forcing borderless fullscreen
         self.resize(1920, 1080)
 
-        # Hover checker
+        # Debounced overlay repositioning (replaces QTimer.singleShot storms on move/resize)
+        self._reposition_timer = QTimer(self)
+        self._reposition_timer.setSingleShot(True)
+        self._reposition_timer.setInterval(30)
+        self._reposition_timer.timeout.connect(self._reposition_all_overlays)
+
+        self._reposition_settle_timer = QTimer(self)
+        self._reposition_settle_timer.setSingleShot(True)
+        self._reposition_settle_timer.setInterval(250)
+        self._reposition_settle_timer.timeout.connect(self._reposition_all_overlays)
+
+        # Hover checker (40ms = 25Hz, plenty responsive for hover fades)
         self.hover_timer = QTimer(self)
-        self.hover_timer.setInterval(15)
+        self.hover_timer.setInterval(40)
         self.hover_timer.timeout.connect(self.check_hover)
         self.hover_timer.start()
         
         self.installEventFilter(self)
 
+    def _schedule_reposition(self):
+        if hasattr(self, '_reposition_timer'):
+            self._reposition_timer.start()
+            self._reposition_settle_timer.start()
+
+    def _reposition_all_overlays(self):
+        if not self.isVisible():
+            return
+        for o in self.overlays:
+            o.update_position()
+        for c in self.channel_overlays:
+            c.update_position()
+        for m in self.mute_overlays:
+            m.update_position()
+        for e in self.epg_overlays:
+            e.update_position()
+        if hasattr(self, 'controls_window'):
+            self.controls_window.position_bottom_center()
+
     def check_hover(self):
         pos = QCursor.pos()
+        now = time.time()
         
         # Track idle time
-        import time
         if not hasattr(self, 'last_mouse_pos') or self.last_mouse_pos != pos:
             self.last_mouse_pos = pos
-            self.last_mouse_move_time = time.time()
+            self.last_mouse_move_time = now
             
-        idle_time = time.time() - getattr(self, 'last_mouse_move_time', time.time())
+        idle_time = now - getattr(self, 'last_mouse_move_time', now)
         mouse_is_idle = idle_time >= 1.6
+
+        single_fs = getattr(self, 'single_fs_active', False)
+        single_fs_idx = getattr(self, 'single_fs_index', -1)
+        force_active = single_fs and now < getattr(self, 'force_show_overlays_until', 0)
+        video_to_idx = {v: idx for idx, v in enumerate(self.videos)} if force_active else None
 
         all_overlays = list(self.overlays)
         if getattr(self, 'epg_mode', 'locked') == 'hover':
             all_overlays.extend(getattr(self, 'epg_overlays', []))
         for overlay in all_overlays:
-            if not overlay.target_widget.isVisible():
+            target = overlay.target_widget
+            if not target.isVisible():
                 continue
                 
-            video_rect = overlay.target_widget.rect()
-            mapped_video_pos = overlay.target_widget.mapFromGlobal(pos)
+            video_rect = target.rect()
+            mapped_video_pos = target.mapFromGlobal(pos)
             
             # Add a 50px margin of error to swallow any Qt geometry desyncs after DWM transitions
             margin = 50
             over_video = (-margin <= mapped_video_pos.x() <= video_rect.width() + margin) and \
                          (-margin <= mapped_video_pos.y() <= video_rect.height() + margin)
             
-            try:
-                overlay_idx = self.videos.index(overlay.target_widget)
-            except ValueError:
-                overlay_idx = -1
-                
-            is_forced = getattr(self, 'single_fs_active', False) and \
-                        overlay_idx == getattr(self, 'single_fs_index', -1) and \
-                        time.time() < getattr(self, 'force_show_overlays_until', 0)
-                        
+            is_forced = force_active and video_to_idx.get(target, -1) == single_fs_idx
             if is_forced:
                 over_video = True
                 mouse_is_idle = False
             
-            overlay_rect = overlay.rect()
-            mapped_overlay_pos = overlay.mapFromGlobal(pos)
-            over_overlay = overlay.isVisible() and overlay_rect.contains(mapped_overlay_pos)
+            over_overlay = overlay.isVisible() and overlay.rect().contains(overlay.mapFromGlobal(pos))
             
             if over_video or over_overlay:
                 if mouse_is_idle and not over_overlay:
@@ -1136,17 +1145,12 @@ class MultiPlayerApp(QMainWindow):
         if hasattr(self, 'controls_window'):
             controls = self.controls_window
             
-            if getattr(self, 'single_fs_active', False):
+            if single_fs:
                 # Completely hide the global controls in single fullscreen
                 if controls.opacity_effect.opacity() > 0 or controls.isVisible():
                     controls.fade_out()
             else:
-                mapped_controls = controls.mapFromGlobal(pos)
-                over_controls = controls.isVisible() and controls.rect().contains(mapped_controls)
-                
-                # Check if mouse is hovering over the main application window
-                mapped_main = self.mapFromGlobal(pos)
-                over_main_window = self.rect().contains(mapped_main)
+                over_controls = controls.isVisible() and controls.rect().contains(controls.mapFromGlobal(pos))
                 
                 # Make the HUD disappear faster (0.5s) than the video controls
                 hud_is_idle = idle_time >= 0.5
@@ -1159,21 +1163,11 @@ class MultiPlayerApp(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        for t in [10, 50, 200, 500]:
-            QTimer.singleShot(t, lambda: [o.update_position() for o in self.overlays])
-            QTimer.singleShot(t, lambda: [e.update_position() for e in getattr(self, 'epg_overlays', [])])
-            
-        if hasattr(self, 'controls_window'):
-            for t in [10, 50, 200, 500]:
-                QTimer.singleShot(t, self.controls_window.position_bottom_center)
-            QTimer.singleShot(t, lambda: [c.update_position() for c in self.channel_overlays])
+        self._schedule_reposition()
 
     def moveEvent(self, event):
         super().moveEvent(event)
-        for t in [10, 50, 200, 500]:
-            QTimer.singleShot(t, lambda: [o.update_position() for o in self.overlays])
-            QTimer.singleShot(t, lambda: [c.update_position() for c in self.channel_overlays])
-            QTimer.singleShot(t, lambda: [e.update_position() for e in getattr(self, 'epg_overlays', [])])
+        self._schedule_reposition()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -1353,11 +1347,9 @@ class MultiPlayerApp(QMainWindow):
                     dropdown = getattr(self.overlays[video_index], 'channel_dropdown', None)
                     if dropdown:
                         dropdown.blockSignals(True)
-                        for idx in range(dropdown.count()):
-                            num = dropdown.itemData(idx)
-                            if num == str(next_channel_num):
-                                dropdown.setCurrentIndex(idx)
-                                break
+                        row = self._channel_num_to_row.get(str(next_channel_num))
+                        if row is not None:
+                            dropdown.setCurrentIndex(row)
                         dropdown.blockSignals(False)
         except Exception as e:
             print(f"Error cycling channel: {e}")
@@ -1592,15 +1584,51 @@ class MultiPlayerApp(QMainWindow):
             overlay._sub_attempts = 0
             overlay.init_sub_timer.start(1000)
 
+    def _build_channel_dropdown_model(self):
+        self.channel_dropdown_model = QStandardItemModel(self)
+        self._channel_url_to_row = {}
+        self._channel_num_to_row = {}
+        try:
+            sorted_channels = sorted(
+                self.channels_by_number.items(),
+                key=lambda item: int(item[0]) if str(item[0]).isdigit() else 999999
+            )
+        except Exception:
+            sorted_channels = self.channels_by_number.items()
+
+        for row, (num, data) in enumerate(sorted_channels):
+            name, url = data
+            num_str = str(num)
+            item = QStandardItem(f"{num_str} - {name}")
+            item.setData(num_str, Qt.UserRole)
+            self.channel_dropdown_model.appendRow(item)
+            self._channel_num_to_row[num_str] = row
+            if url not in self._channel_url_to_row:
+                self._channel_url_to_row[url] = row
+
+    def _update_dropdown_epg_labels(self, epg_data):
+        model = self.channel_dropdown_model
+        for row in range(model.rowCount()):
+            item = model.item(row)
+            channel_num = item.data(Qt.UserRole)
+            channel_data = self.channels_by_number.get(str(channel_num))
+            if channel_data:
+                channel_name = channel_data[0]
+                now_title = epg_data.get(channel_name, {}).get('now_title', '')
+                if now_title and now_title != "No Title":
+                    new_text = f"{channel_num} - {channel_name} ({now_title})"
+                else:
+                    new_text = f"{channel_num} - {channel_name}"
+                if item.text() != new_text:
+                    item.setText(new_text)
+
     def on_epg_data_ready(self, data):
         self.epg_data = data
         for overlay in self.epg_overlays:
             if hasattr(overlay, 'channel_name'):
                 overlay.update_data(data.get(overlay.channel_name, {}))
                 
-        for overlay in self.overlays:
-            if hasattr(overlay, 'update_epg_labels'):
-                overlay.update_epg_labels(data)
+        self._update_dropdown_epg_labels(data)
                 
         if getattr(self, 'epg_mode', 'locked') == 'locked':
             for o in self.epg_overlays:
@@ -1618,35 +1646,65 @@ class MultiPlayerApp(QMainWindow):
                 o.fade_in()
 
     def _release_players(self):
-        # Stop and free every VLC player. Overlays are detached first so no VLC
-        # callback or pending Qt timer can touch a player after it is released.
+        # Stop and free every VLC player in parallel so TVHeadend tuners and
+        # the process exit quickly. Overlays are detached first on the UI thread.
         self.warm_timer.stop()
+        players_to_release = list(self.players)
+        self.players.clear()
+
         for entry in self.warm_pool:
-            self._destroy_tile(entry['tile'])
+            tile = entry['tile']
+            tile.overlay.detach_player()
+            tile.chan.detach_player()
+            players_to_release.append(tile.player)
+            self.grid_layout.removeWidget(tile.video)
+            for w in (tile.video, tile.overlay, tile.epg, tile.chan, tile.mute):
+                w.deleteLater()
         self.warm_pool.clear()
+
         for overlay in self.overlays:
             overlay.detach_player()
         for chan_overlay in self.channel_overlays:
             chan_overlay.detach_player()
-        for player in self.players:
+
+        def _stop_and_release(p):
             try:
-                player.stop()
-                player.release()
+                p.stop()
+                p.release()
             except Exception as e:
                 print(f"Error releasing player: {e}")
-        self.players.clear()
+
+        if players_to_release:
+            with ThreadPoolExecutor(max_workers=len(players_to_release)) as pool:
+                list(pool.map(_stop_and_release, players_to_release))
 
     def closeEvent(self, event):
-        # Hide straight away so closing feels instant while VLC shuts down
-        self.hide()
-        if hasattr(self, 'controls_window'):
-            self.controls_window.hide()
+        # Stop timers and hide all top-level overlays before hiding the main
+        # window so nothing lingers on screen while VLC shuts down.
         self.hover_timer.stop()
         self.bg_unload_timer.stop()
+        self.warm_timer.stop()
+        if hasattr(self, '_reposition_timer'):
+            self._reposition_timer.stop()
+            self._reposition_settle_timer.stop()
         if hasattr(self, 'load_timer'):
             self.load_timer.stop()
+        for o in self.overlays:
+            o.hide_instantly()
+        for o in self.epg_overlays:
+            o.hide_instantly()
+        for o in (*self.channel_overlays, *self.mute_overlays):
+            o.hide_timer.stop()
+            o.anim_group.stop()
+            o.hide()
+        if hasattr(self, 'controls_window'):
+            self.controls_window.hide()
+        for w in QApplication.topLevelWidgets():
+            if w is not self:
+                w.hide()
+        self.hide()
         if hasattr(self, 'epg_fetcher'):
-            self.epg_fetcher.running = False
+            self.epg_fetcher.stop()
             self.epg_fetcher.wait(1000)
         self._release_players()
         try:
