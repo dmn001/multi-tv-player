@@ -1,5 +1,7 @@
 # multi-tv-player
 
+**New:** runs on Linux and SteamOS (Steam Machine, in Gaming Mode) with a game controller. See [Linux and the Steam Machine](#linux-and-the-steam-machine).
+
 A Python application to display multiple IPTV streams simultaneously using mpv (libmpv), on Windows and Linux, including a Steam Machine / SteamOS driven by a game controller. VLC is still available as a fallback. It features a robust PySide6-based UI, interactive video overlays (muting, EPG data, subtitles, screenshots), scroll navigation, and seamless group switching.
 
 ![Latest grid screenshot](2026-07-03_screenshot.png)
