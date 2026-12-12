@@ -88,7 +88,7 @@ class Gamepad(QObject):
                         return
                     if e.type == ecodes.EV_KEY and e.value == 1:
                         names = ecodes.BTN.get(e.code) or ecodes.KEY.get(e.code)
-                        for n in names if isinstance(names, list) else [names]:
+                        for n in names if isinstance(names, (list, tuple)) else [names]:   # A/B/X/Y come as a tuple of aliases
                             if n in BUTTONS:
                                 self.pressed.emit(BUTTONS[n])
                                 break
