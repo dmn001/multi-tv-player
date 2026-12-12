@@ -1592,9 +1592,8 @@ class MultiPlayerApp(QMainWindow):
             if obj in self.videos:
                 index = self.videos.index(obj)
                 self.toggle_single_fullscreen(index)
-        # Determine if we clicked on the video directly
-        obj_is_video = obj in self.videos
-        obj_is_overlay = obj in self.overlays
+        # Qt needs a bool: let the event carry on as normal (returning None printed a RuntimeWarning each time)
+        return super().eventFilter(obj, event)
 
     def handle_arrow_cycle(self, direction):
         # Only tune channels if in 1x1 mode

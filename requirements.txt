@@ -4,3 +4,5 @@ screeninfo
 requests
 Pillow
 PyYAML
+mpv
+evdev; sys_platform == "linux"
