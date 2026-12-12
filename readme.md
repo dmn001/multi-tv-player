@@ -1,6 +1,6 @@
 # multi-tv-player
 
-**New:** runs on Linux and SteamOS (Steam Machine, in Gaming Mode) with a game controller. See [Linux and the Steam Machine](#linux-and-the-steam-machine).
+**New:** runs on Linux and SteamOS (Steam Deck / Steam Machine, in Gaming Mode) with a game controller, set up with one script. See [Linux and the Steam Machine](#linux-and-the-steam-machine).
 
 A multi-view player for **Tvheadend**: watch up to 9 live channels at once in a grid, with programme guides, subtitles and live catch-up. Runs on Windows and Linux, including a Steam Machine (SteamOS) with a game controller. Built with Python, PySide6 and mpv. Any M3U playlist served over HTTP also works.
 
@@ -22,7 +22,7 @@ A multi-view player for **Tvheadend**: watch up to 9 live channels at once in a 
 * **Interactive Hover Controls:** Move your mouse over any feed to reveal quick actions: Mute, Subtitles, Screenshot, and Fullscreen toggles.
 * **Numpad Quick-Switch:** Press keys `1`–`9` to instantly isolate the corresponding channel, expanding it to full screen and soloing its audio.
 * **Instant Group Switching:** Channels shared between groups keep playing and just move to their new spot (e.g. 3x3 → 2x2), and 1x1 takes over the first tile as-is. Channels a group drops keep playing hidden for a minute, so switching straight back is instant too.
-* **Background Unloading:** Watch one channel full screen for 5 minutes and the hidden channels are stopped to save bandwidth and tuners. They resume automatically when shown again (set `background_unload_minutes` in the config; `0` disables it).
+* **Background Unloading:** Watch one channel full screen for a minute and the hidden channels are stopped to save bandwidth, tuners, CPU and battery. They resume automatically when shown again (set `background_unload_minutes` in the config; `0` disables it).
 * **Global Control Panel:** A floating companion window provides system-wide toggles (Mute All, Unmute All, Subs, Combined Screenshots) and lets you instantly switch between your predefined channel groups.
 
 ---
@@ -132,26 +132,27 @@ green for 2 s. Streams are analysed for 1 s instead of ffmpeg's 5 s before playi
 | Start | Mute / unmute all | Mute / unmute all |
 | View | The screen's bottom bar: left / right to pick, A to press (the channel box opens a channel list) | Same |
 
-**Steam (Gaming Mode):** add a launcher script as a non-Steam game. The overlays are drawn inside the player's
-window, so gamescope shows it directly. Gamescope gives the app the screen's own resolution, so scale the UI to
-height / 1080: the same layout on a 4K TV (2x, sharper) or a Steam Deck (1280x800, 0.74):
+**SteamOS (Steam Deck / Steam Machine), one command:** from Desktop Mode (or over SSH), in this folder:
 
 ```bash
-#!/bin/bash
-H=$(xdpyinfo -display "${DISPLAY:-:0}" | awk '/dimensions/{split($2,a,"x"); print a[2]; exit}')
-SCALE=$(awk -v h="${H:-1080}" 'BEGIN{printf "%.4f", h/1080}')
-cd ~/multi-tv-player
-exec env MTV_TV_MODE=1 QT_QPA_PLATFORM=xcb QT_XCB_GL_INTEGRATION=xcb_egl QT_SCALE_FACTOR="$SCALE" python multi_tv_player.py
+./install_steamos.sh                  # Arch Linux Distrobox "livetv" + packages, config.yaml, Steam shortcut
+./install_steamos.sh --restart-steam  # same, but closes and restarts Steam to add the shortcut while it's running
 ```
 
-On a small screen such as the Deck's, add `MTV_GUIDE_FONT_SCALE=2` for bigger guide text (Y on the controller
-hides the guide). `MTV_GUIDE_COMPACT=1` keeps the grid guide to one line each for the title, description and
-what's next, cut off with "...". `MTV_GUIDE_BG_ALPHA=0` makes the grid guide clear with outlined text (1x1 keeps
-its dark box), and `MTV_GRID_SUBS=0` hides subtitles in grids of more than 4 screens (1x1 still shows them).
+It's safe to run again (finished steps are skipped) and changes nothing outside your home folder. Then edit
+`config.yaml` for your Tvheadend and start **Multi TV Player** from the Steam library; Gaming Mode works.
 
-Tested on a Steam Machine (4K TV) and a Steam Deck, both with the packages in an Arch Linux Distrobox
-(`pacman -S python python-pip pyside6 mpv mesa python-evdev python-pillow python-requests python-yaml noto-fonts`,
-then `pip install mpv screeninfo`).
+The shortcut runs `run_steamos.sh`, which starts the player in the container and scales the UI to the screen's
+height / 1080: the same layout on a 4K TV (2x, sharper) or a Steam Deck (1280x800, 0.74). On a screen under 1000 px
+high (the Deck handheld) it also uses 2x guide text and hides subtitles in big grids. Its log is
+`~/.cache/multi-tv-player.log`.
+
+Guide options (environment): `MTV_GUIDE_FONT_SCALE` (guide text size), `MTV_GUIDE_COMPACT=1` (grid guide one line
+each for the title, description and what's next, cut off with "..."), `MTV_GUIDE_BG_ALPHA` (grid guide background,
+0 = clear with outlined text, default 180), `MTV_GRID_SUBS=0` (no subtitles in grids of more than 4; 1x1 still
+shows them). Y on the controller hides the guide.
+
+Tested on a Steam Machine (4K TV) and a Steam Deck.
 
 `QT_XCB_GL_INTEGRATION=xcb_egl` lets mpv keep VA-API frames on the GPU (decoder `vaapi`, not `vaapi-copy`): on the
 Steam Machine a 3x3 grid uses about a third of the CPU.

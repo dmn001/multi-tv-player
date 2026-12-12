@@ -1350,14 +1350,14 @@ class MultiPlayerApp(QMainWindow):
         self.setPalette(palette)
 
         # Background unloading: after watching one channel full screen for a while,
-        # stop the hidden players so they stop using bandwidth / TVHeadend tuners.
+        # stop the hidden players so they stop using bandwidth, tuners, CPU and battery (default 1 minute).
         # Set background_unload_minutes in the config to change the delay (0 = never).
         # Full-screen clock (fades with the guide): on unless the config says show_clock: false
         self.show_clock = bool(self.config.get('show_clock', True))
         global FS_GUIDE_SIDE
         if self.show_clock:
             FS_GUIDE_SIDE = 470    # room for the date and time beside the full-screen guide
-        self.bg_unload_delay_ms = int(float(self.config.get('background_unload_minutes', 5)) * 60 * 1000)
+        self.bg_unload_delay_ms = int(float(self.config.get('background_unload_minutes', 1)) * 60 * 1000)
         self.bg_unloaded = set()
         self.bg_unload_timer = QTimer(self)
         self.bg_unload_timer.setSingleShot(True)
