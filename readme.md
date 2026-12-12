@@ -1,6 +1,6 @@
 # multi-tv-player
 
-A Python application to display multiple IPTV streams simultaneously using VLC. It features a robust PySide6-based UI, interactive video overlays (muting, EPG data, subtitles, screenshots), scroll navigation, and seamless group switching.
+A Python application to display multiple IPTV streams simultaneously, using VLC on Windows and mpv on Linux (including a Steam Machine / SteamOS, driven by a game controller). It features a robust PySide6-based UI, interactive video overlays (muting, EPG data, subtitles, screenshots), scroll navigation, and seamless group switching.
 
 ![Latest grid screenshot](2026-07-03_screenshot.png)
 
@@ -21,7 +21,9 @@ A Python application to display multiple IPTV streams simultaneously using VLC. 
 * **Background Unloading:** Watch one channel full screen for 5 minutes and the hidden channels are stopped to save bandwidth and tuners. They resume automatically when shown again (set `background_unload_minutes` in the config; `0` disables it).
 * **Global Control Panel:** A floating companion window provides system-wide toggles (Mute All, Unmute All, Subs, Combined Screenshots) and lets you instantly switch between your predefined channel groups.
 
-⚠️ **Note:** This player currently only works on **Windows** (uses `widget.winId()` with `set_hwnd`, and the audio backend is Windows-specific).
+**Platforms:** Windows uses VLC (drawn into each tile with `set_hwnd`). Linux uses **libmpv** drawn inside Qt
+(OpenGL), which also works under Wayland / gamescope where VLC's X-window output froze. See
+[Linux and the Steam Machine](#linux-and-the-steam-machine).
 
 ---
 
@@ -95,9 +97,54 @@ This launches the full-screen video grid. The floating global control panel will
 
 ---
 
+## Linux and the Steam Machine
+
+On Linux the player uses **libmpv** instead of VLC (`MTV_BACKEND=mpv`, the default there; `MTV_BACKEND=vlc` keeps
+the old path). Each tile is an OpenGL widget that mpv draws into, with hardware decoding (VA-API) where available.
+Tested on a Steam Machine (SteamOS, gamescope): a 3x3 grid of HD channels at full frame rate.
+
+Extra packages on Linux: `libmpv` (system package, e.g. `mpv-libs` / `libmpv2`), and `pip install mpv evdev`.
+
+```bash
+MTV_TV_MODE=1 python multi_tv_player.py     # TV mode: full screen, controller, no mouse pointer
+```
+
+**Live catch-up (mpv):** each screen keeps about 0.3 s of video buffered. A little behind, it plays faster (up to
+1.5x, pitch kept) until back on target; 0.8 s or more behind, it skips ahead to the newest video it already has.
+A dot in each screen's top-right shows it: yellow while catching up (with e.g. `-1.2s 1.50x` in full screen), then
+green for 2 s. Streams are analysed for 1 s instead of ffmpeg's 5 s before playing, so screens start live.
+
+**Game controller (TV mode):**
+
+| Button | Grid | Full screen |
+|---|---|---|
+| D-pad / left stick | Move the blue selection (its sound plays) | Next / previous screen |
+| A | Full screen | Back to the grid |
+| B (hold 1.5 s = quit) | - | Back to the grid |
+| X / Y | Subtitles / guide | Subtitles / guide |
+| LB / RB | Previous / next channel group | Previous / next channel group |
+| Start | Mute / unmute all | Mute / unmute all |
+| View | The screen's bottom bar: left / right to pick, A to press (the channel box opens a channel list) | Same |
+
+**Steam (Gaming Mode):** add a launcher script as a non-Steam game. The player's overlays are separate windows,
+so in Gaming Mode run it inside a nested KWin, which composites them for gamescope:
+
+```bash
+exec kwin_wayland --x11-display "$DISPLAY" --width 1920 --height 1080 --xwayland \
+     --no-lockscreen --no-global-shortcuts --exit-with-session ./inner.sh
+```
+
+where `inner.sh` starts `MTV_TV_MODE=1 QT_QPA_PLATFORM=xcb python multi_tv_player.py`.
+
+Settings (environment): `MTV_CATCHUP_TARGET` (0.3), `MTV_CATCHUP_JUMP` (0.8), `MTV_CATCHUP_MAX` (1.5),
+`MTV_CATCHUP=0` (off), `MTV_MPV_ANALYZE` (1.0 s), `MTV_MPV_HWDEC` (auto-safe), `MTV_PAD_HIGHLIGHT_MS` (6000).
+
+---
+
 ## Notes & Limitations
 
-- **Windows-only**: uses `player.set_hwnd`, and the video/audio backends are optimized for Direct3D11 and DirectSound.
+- **Windows**: VLC with `player.set_hwnd`, Direct3D11 video and DirectSound audio.
+- **Linux**: mpv (see below). Live catch-up, the sync dots and controller support are in the mpv version only.
 - Limited subtitle support, selects first available track.
 - Only supports M3U-style playlists served via HTTP.
 
