@@ -248,9 +248,9 @@ class MpvPlayer:
         pass
 
 
-# Live catch-up (same idea as the Android TV apps): hold ~0.5 s of buffer, drain any more by playing faster.
-CATCHUP_TARGET_S = float(os.environ.get('MTV_CATCHUP_TARGET', '0.5'))
-CATCHUP_START_S = CATCHUP_TARGET_S + 0.3      # start speeding up above this...
+# Live catch-up (same idea as the Android TV apps): hold ~0.3 s of buffer, drain any more by playing faster.
+CATCHUP_TARGET_S = float(os.environ.get('MTV_CATCHUP_TARGET', '0.3'))
+CATCHUP_START_S = CATCHUP_TARGET_S + 0.2      # start speeding up above this...
 CATCHUP_DONE_S = CATCHUP_TARGET_S + 0.05      # ...and stop once back within 50 ms of the target
 CATCHUP_GAIN = 1.0                            # +100 % speed per second over the target
 CATCHUP_MIN_SPEED = 1.10                      # no slow crawl onto the target

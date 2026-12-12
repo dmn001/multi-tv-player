@@ -26,7 +26,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QGuiApplication, QKeySequence, QShortcut, QKeyEvent, QCursor, QPainter,
-    QStandardItemModel, QStandardItem
+    QStandardItemModel, QStandardItem, QColor, QFont, QPen
 )
 
 # --- Configuration Loading Function ---
@@ -213,8 +213,94 @@ class MuteOverlay(ChannelOverlay):
         self.move(x, y)
 
 
+def fast_start():
+    """Fast start: load every screen at once, with the real channel numbers. On with a .fastboot file, and always
+    in TV mode (Steam Machine)."""
+    return os.path.exists(".fastboot") or os.environ.get("MTV_TV_MODE") == "1"
+
+
+class SyncBadge(QWidget):
+    """Catch-up indicator, as in the TV apps: a dot in the tile's top-right corner, yellow while the screen is
+    playing faster to get back to live (with "-1.2s  1.50x" beside it in full screen), then green for 2 s once
+    it is back in sync, then gone. Small corrections stay silent."""
+    YELLOW, GREEN = QColor(0xFF, 0xC1, 0x07), QColor(0x2E, 0xCC, 0x40)
+    SHOW_S = 0.3                                   # only show catch-ups that start this far over the target
+
+    def __init__(self, master_app, target_widget):
+        super().__init__(master_app)
+        self.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.target_widget = target_widget
+        self.text = ""
+        self.color = self.GREEN
+        self.episode = False
+        self.adjusting = False
+        self.fade = QTimer(self)
+        self.fade.setSingleShot(True)
+        self.fade.setInterval(2000)
+        self.fade.timeout.connect(self._end)
+        self.resize(320, 40)
+
+    def _end(self):
+        self.episode = False
+        self.hide()
+
+    def update_state(self, behind, speed, target, full_screen):
+        adjusting = speed > 1.001
+        if adjusting and behind - target > self.SHOW_S:
+            self.episode = True
+        if not self.episode:
+            return
+        self.text = f"-{behind:.1f}s  {speed:.2f}\u00d7" if adjusting and full_screen else ""
+        if adjusting:
+            self.fade.stop()
+            self.color = self.YELLOW
+        elif self.adjusting or self.color != self.GREEN:
+            self.color = self.GREEN                    # back in sync: green for 2 s, then the episode ends
+            self.fade.start()
+        self.adjusting = adjusting
+        self.update_position()
+        self.update()
+
+    def update_position(self):
+        t = self.target_widget
+        if not self.episode or not t.isVisible() or t.width() < 50:
+            self.hide()
+            return
+        scale = max(1.0, t.height() / 360.0)
+        self.d = int(14 * min(scale, 1.6))
+        self.resize(int(300 * min(scale, 1.6)), self.d + 16)
+        top_right = t.mapToGlobal(t.rect().topRight())
+        self.move(top_right.x() - self.width() - 6, top_right.y() + 8)
+        if not self.isVisible():
+            self.show()
+        self.raise_()
+
+    def paintEvent(self, event):
+        from PySide6.QtGui import QPainter, QFont
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        d = self.d
+        x = self.width() - d - 4
+        y = (self.height() - d) // 2
+        p.setPen(QColor(0, 0, 0, 160))
+        p.setBrush(self.color)
+        p.drawEllipse(x, y, d, d)
+        if self.text:
+            f = QFont()
+            f.setBold(True)
+            f.setPixelSize(int(d * 1.15))
+            p.setFont(f)
+            r = self.rect().adjusted(0, 0, -(d + 14), 0)
+            p.setPen(QColor(0, 0, 0, 200))
+            p.drawText(r.translated(1, 1), Qt.AlignRight | Qt.AlignVCenter, self.text)
+            p.setPen(self.YELLOW)
+            p.drawText(r, Qt.AlignRight | Qt.AlignVCenter, self.text)
+
+
 class PadHighlight(QWidget):
-    """Controller selection: a coloured frame around the selected tile (a child of the main window, so it is
+    """Controller selection: a blue frame around the selected tile (a child of the main window, so it is
     drawn over the video by Qt itself). Fades away a few seconds after the last controller press."""
     def __init__(self, parent):
         super().__init__(parent)
@@ -226,10 +312,10 @@ class PadHighlight(QWidget):
         from PySide6.QtGui import QPainter, QPen, QColor
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        w = 6
-        p.setPen(QPen(QColor(0, 0, 0, 170), w + 4))
+        w = 5
+        p.setPen(QPen(QColor(0, 0, 0, 140), w + 4))
         p.drawRect(self.rect().adjusted(w // 2 + 2, w // 2 + 2, -(w // 2 + 2), -(w // 2 + 2)))
-        p.setPen(QPen(QColor(255, 196, 0), w))
+        p.setPen(QPen(QColor(0x2A, 0x9B, 0xF0), w))       # the TV apps' focus blue
         p.drawRect(self.rect().adjusted(w // 2 + 2, w // 2 + 2, -(w // 2 + 2), -(w // 2 + 2)))
 
 
@@ -1072,6 +1158,11 @@ class MultiPlayerApp(QMainWindow):
         # Game controller (Linux / Steam Machine; see gamepad.py). D-pad picks a screen (its sound on),
         # A = full screen / back, B = back, D-pad in full screen = surf, X = subtitles, Y = guide,
         # LB / RB = channel group, Start = mute all / unmute. Quit with the Steam button -> Exit game.
+        self.sync_badges = {}
+        self.sync_timer = QTimer(self)
+        self.sync_timer.setInterval(250)
+        self.sync_timer.timeout.connect(self._sync_ui_tick)
+        self.sync_timer.start()
         self.pad_sel = 0
         self.pad_hl = PadHighlight(self)
         self.pad_hl_timer = QTimer(self)
@@ -1112,6 +1203,25 @@ class MultiPlayerApp(QMainWindow):
             self._reposition_timer.start()
             self._reposition_settle_timer.start()
 
+    def _sync_ui_tick(self):
+        """Show each screen's catch-up (mpv backend) with a sync dot, like the TV apps."""
+        try:
+            from mpv_backend import CATCHUP_TARGET_S
+        except Exception:
+            return
+        live = set()
+        for i, pl in enumerate(self.players):
+            if not hasattr(pl, 'speed') or i >= len(self.videos):
+                continue
+            v = self.videos[i]
+            live.add(id(v))
+            b = self.sync_badges.get(id(v))
+            if b is None or b.target_widget is not v:
+                b = self.sync_badges[id(v)] = SyncBadge(self, v)
+            b.update_state(getattr(pl, 'behind', 0.0) or 0.0, pl.speed, CATCHUP_TARGET_S, self.single_fs_active)
+        for k in [k for k in self.sync_badges if k not in live]:
+            self.sync_badges.pop(k).deleteLater()
+
     def update_pad_highlight(self, show=False):
         """Put the controller frame on the selected tile (show=True: a press, so show it and restart the fade)."""
         hl = getattr(self, 'pad_hl', None)
@@ -1133,6 +1243,8 @@ class MultiPlayerApp(QMainWindow):
         if not self.isVisible():
             return
         self.update_pad_highlight()
+        for b in getattr(self, 'sync_badges', {}).values():
+            b.update_position()
         for o in self.overlays:
             o.update_position()
         for c in self.channel_overlays:
@@ -1199,6 +1311,8 @@ class MultiPlayerApp(QMainWindow):
         over_main_window = self.rect().contains(mapped_main)
                     
         # Cursor hiding logic
+        if os.environ.get("MTV_TV_MODE") == "1":
+            return                                     # TV mode: never shown
         if mouse_is_idle and over_main_window:
             if not getattr(self, '_cursor_hidden', False):
                 QApplication.setOverrideCursor(Qt.BlankCursor)
@@ -1691,7 +1805,7 @@ class MultiPlayerApp(QMainWindow):
         else:
             # Back to the grid: bring every unloaded player back, slightly staggered
             self.bg_unload_timer.stop()
-            step = 0 if os.path.exists(".fastboot") else 250
+            step = 0 if fast_start() else 250
             for k, i in enumerate(sorted(self.bg_unloaded)):
                 QTimer.singleShot(k * step, lambda i=i: self._reload_player(i))
 
@@ -1927,7 +2041,7 @@ class MultiPlayerApp(QMainWindow):
         # Grid Second Row: 87, 18, 247
         override_numbers = ["24", "109", "63", "87", "18", "247"]
         initial_override = None
-        if not os.path.exists(".fastboot") and i < len(override_numbers):
+        if not fast_start() and i < len(override_numbers):
             initial_override = override_numbers[i]
             
         chan_overlay = ChannelOverlay(self, video_widget, channel_number, initial_override)
@@ -2096,7 +2210,7 @@ class MultiPlayerApp(QMainWindow):
                 self.load_timer = QTimer(self)
                 self.load_timer.timeout.connect(self._load_next_stream)
 
-            if os.path.exists(".fastboot"):
+            if fast_start():
                 self.load_timer.setInterval(0)
             else:
                 self.load_timer.setInterval(1000)
@@ -2121,7 +2235,7 @@ class MultiPlayerApp(QMainWindow):
             return
             
         idx = self.load_queue.pop(0)
-        is_fastboot = os.path.exists(".fastboot")
+        is_fastboot = fast_start()
         delay = 0 if is_fastboot else 3600
         
         if idx < len(self.players) and idx < len(self.channel_overlays):
@@ -2550,6 +2664,8 @@ if __name__ == "__main__":
     all_groups_labels = list(config['stream_groups'].keys())
     if os.environ.get("MTV_TV_MODE") == "1":
         # TV / Steam Gaming Mode: always full screen, driven by the controller (no floating control panel)
+        QApplication.setOverrideCursor(Qt.BlankCursor)
+        main_app._cursor_hidden = True
         main_app.app_fs_active = True
         QTimer.singleShot(300, main_app.update_window_state)
     else:
