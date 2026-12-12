@@ -129,11 +129,13 @@ class ChannelOverlay(QWidget):
         self.hide_timer.timeout.connect(self.start_wipe)
         
     def start_wipe(self):
-        self.anim_clip.setStartValue(QRect(20, 20, 180, 100))
-        self.anim_clip.setEndValue(QRect(20, 120, 180, 0))
+        # Start exactly where show_number put it (it used to start 6-16 px off, so the number jumped)
+        w = getattr(self, 'clip_w', 180)
+        self.anim_clip.setStartValue(QRect(14, 4, w, 100))
+        self.anim_clip.setEndValue(QRect(14, 104, w, 0))
         
-        self.anim_label.setStartValue(QRect(0, 0, 180, 100))
-        self.anim_label.setEndValue(QRect(0, -100, 180, 100))
+        self.anim_label.setStartValue(QRect(0, 0, w, 100))
+        self.anim_label.setEndValue(QRect(0, -100, w, 100))
         
         self.anim_group.start()
         
@@ -302,6 +304,92 @@ class SyncBadge(QWidget):
             p.drawText(r.translated(1, 1), Qt.AlignRight | Qt.AlignVCenter, self.text)
             p.setPen(self.YELLOW)
             p.drawText(r, Qt.AlignRight | Qt.AlignVCenter, self.text)
+
+
+class ChannelPicker(QWidget):
+    """Controller channel list (like the TV app's): every channel with what's on now, the current one
+    highlighted. Up / down = one channel, LB / RB = a page, A = watch it on that screen, B = close."""
+    ROWS = 13
+
+    def __init__(self, master_app):
+        super().__init__(master_app)
+        self.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.master_app = master_app
+        self.overlay = None
+        self.row = 0
+        self.hide()
+
+    def open(self, overlay):
+        self.overlay = overlay
+        self.row = max(0, overlay.channel_dropdown.currentIndex())
+        m = self.master_app
+        self.resize(min(900, m.width() - 80), 60 + self.ROWS * 46)
+        g = m.mapToGlobal(QPoint(0, 0))
+        self.move(g.x() + (m.width() - self.width()) // 2, g.y() + (m.height() - self.height()) // 2)
+        self.show()
+        self.raise_()
+        self.update()
+
+    def close_picker(self):
+        self.hide()
+        self.overlay = None
+
+    def key(self, name):
+        """Returns True while the list stays open."""
+        n = self.master_app.channel_dropdown_model.rowCount()
+        if name in ("up", "down"):
+            self.row = (self.row + (-1 if name == "up" else 1)) % max(1, n)
+        elif name in ("lb", "rb", "left", "right"):
+            self.row = max(0, min(n - 1, self.row + (-self.ROWS if name in ("lb", "left") else self.ROWS)))
+        elif name == "a":
+            o = self.overlay
+            self.close_picker()
+            if o is not None and o.channel_dropdown.currentIndex() != self.row:
+                o.channel_dropdown.setCurrentIndex(self.row)      # tunes that screen, as the PC drop-down does
+            return False
+        elif name in ("b", "back", "quit"):
+            self.close_picker()
+            return False
+        self.update()
+        return True
+
+    def paintEvent(self, event):
+        from PySide6.QtGui import QPainter
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(15, 15, 20, 225))
+        p.drawRoundedRect(self.rect(), 14, 14)
+        model = self.master_app.channel_dropdown_model
+        n = model.rowCount()
+        cur = self.overlay.channel_dropdown.currentIndex() if self.overlay else -1
+        first = max(0, min(self.row - self.ROWS // 2, n - self.ROWS))
+        f = QFont()
+        f.setPixelSize(24)
+        f.setBold(True)
+        p.setFont(f)
+        p.setPen(QColor(170, 170, 170))
+        p.drawText(QRect(24, 10, self.width() - 48, 40), Qt.AlignLeft | Qt.AlignVCenter, "Channels")
+        p.drawText(QRect(24, 10, self.width() - 48, 40), Qt.AlignRight | Qt.AlignVCenter,
+                   "A = watch    B = close    LB / RB = page")
+        f.setPixelSize(26)
+        for i in range(self.ROWS):
+            r = first + i
+            if r >= n:
+                break
+            y = 56 + i * 46
+            box = QRect(12, y, self.width() - 24, 42)
+            if r == self.row:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(0x2A, 0x9B, 0xF0, 200))
+                p.drawRoundedRect(box, 8, 8)
+            f.setBold(r == cur)
+            p.setFont(f)
+            p.setPen(QColor(255, 255, 255) if r == self.row else QColor(0xF7, 0xD0, 0x4F) if r == cur else QColor(225, 225, 225))
+            p.drawText(box.adjusted(14, 0, -14, 0), Qt.AlignLeft | Qt.AlignVCenter,
+                       p.fontMetrics().elidedText(model.item(r).text(), Qt.ElideRight, box.width() - 28))
 
 
 class PadHighlight(QWidget):
@@ -1716,6 +1804,15 @@ class MultiPlayerApp(QMainWindow):
                 self.update_window_state()
 
     def on_gamepad(self, name):
+        if (name in ("up", "down", "left", "right", "a") and not getattr(self, '_guides_dismissed', False)
+                and os.environ.get("MTV_TV_MODE") == "1"):
+            # Launch shows every guide; the first selection fades them all (like the PC after a click).
+            # From then on the selected screen's guide shows for a few seconds; Y brings them all back.
+            self._guides_dismissed = True
+            if getattr(self, 'epg_mode', 'locked') == 'locked':
+                self.epg_mode = 'hover'
+                for o in self.epg_overlays:
+                    o.fade_out()
         self._on_gamepad(name)
         if name not in ("stats", "x", "y", "start", "quit", "back") and getattr(self, "pad_bar", None) is None:
             # after the layout settles (full screen <-> grid), frame the selected tile
@@ -1727,7 +1824,8 @@ class MultiPlayerApp(QMainWindow):
 
     def _pad_bar_buttons(self):
         o = self.pad_bar
-        return [b for b in (o.mute_btn, o.sub_btn, o.fs_btn, o.rand_btn, o.prev_btn, o.next_btn) if b.isVisible()]
+        return [b for b in (o.mute_btn, o.sub_btn, o.fs_btn, o.rand_btn, o.channel_dropdown, o.prev_btn, o.next_btn)
+                if b.isVisible()]
 
     def _pad_bar_paint(self):
         btns = self._pad_bar_buttons()
@@ -1738,7 +1836,8 @@ class MultiPlayerApp(QMainWindow):
             base = getattr(b, '_base_style', None)
             if base is None:
                 base = b._base_style = b.styleSheet()
-            b.setStyleSheet(base + (self.PAD_FOCUS_STYLE if i == self.pad_bar_focus else ""))
+            focus = self.PAD_FOCUS_STYLE if isinstance(b, QPushButton) else self.PAD_FOCUS_STYLE.replace("QPushButton", "QComboBox")
+            b.setStyleSheet(base + (focus if i == self.pad_bar_focus else ""))
 
     def open_pad_bar(self):
         """View button: show the selected screen's bottom bar; D-pad left/right picks a button, A presses it,
@@ -1763,12 +1862,16 @@ class MultiPlayerApp(QMainWindow):
         if o is None:
             return
         self.pad_bar = None
-        for b in (o.mute_btn, o.sub_btn, o.fs_btn, o.rand_btn, o.prev_btn, o.next_btn):
+        for b in (o.mute_btn, o.sub_btn, o.fs_btn, o.rand_btn, o.channel_dropdown, o.prev_btn, o.next_btn):
             if getattr(b, '_base_style', None) is not None:
                 b.setStyleSheet(b._base_style)
         o.fade_out()
 
     def _on_gamepad(self, name):
+        picker = getattr(self, 'picker', None)
+        if picker is not None and picker.isVisible() and name != "stats":
+            picker.key(name)
+            return
         if getattr(self, 'pad_bar', None) is not None and name not in ("stats", "quit"):
             self.pad_bar_timer.start()
             if name in ("left", "right"):
@@ -1776,8 +1879,16 @@ class MultiPlayerApp(QMainWindow):
                 self._pad_bar_paint()
             elif name == "a":
                 btns = self._pad_bar_buttons()
-                if btns:
-                    btns[self.pad_bar_focus % len(btns)].click()
+                target = btns[self.pad_bar_focus % len(btns)] if btns else None
+                if isinstance(target, QComboBox):          # the channel box: open the controller channel list
+                    o = self.pad_bar
+                    self.close_pad_bar()
+                    if not hasattr(self, 'picker'):
+                        self.picker = ChannelPicker(self)
+                    self.picker.open(o)
+                    return
+                if target is not None:
+                    target.click()
                 if self.pad_bar is not None:
                     QTimer.singleShot(100, lambda: (self.pad_bar and (self.pad_bar.fade_in(), self.pad_bar.update_position(), self._pad_bar_paint())))
             else:
