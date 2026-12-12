@@ -133,14 +133,20 @@ green for 2 s. Streams are analysed for 1 s instead of ffmpeg's 5 s before playi
 | View | The screen's bottom bar: left / right to pick, A to press (the channel box opens a channel list) | Same |
 
 **Steam (Gaming Mode):** add a launcher script as a non-Steam game. The overlays are drawn inside the player's
-window, so gamescope shows it directly. Gamescope gives the app the TV's resolution, so on a 4K TV scale the UI 2x
-(same layout as 1080p, sharper):
+window, so gamescope shows it directly. Gamescope gives the app the screen's own resolution, so scale the UI to
+height / 1080: the same layout on a 4K TV (2x, sharper) or a Steam Deck (1280x800, 0.74):
 
 ```bash
 #!/bin/bash
+H=$(xdpyinfo -display "${DISPLAY:-:0}" | awk '/dimensions/{split($2,a,"x"); print a[2]; exit}')
+SCALE=$(awk -v h="${H:-1080}" 'BEGIN{printf "%.4f", h/1080}')
 cd ~/multi-tv-player
-exec env MTV_TV_MODE=1 QT_QPA_PLATFORM=xcb QT_XCB_GL_INTEGRATION=xcb_egl QT_SCALE_FACTOR=2 python multi_tv_player.py
+exec env MTV_TV_MODE=1 QT_QPA_PLATFORM=xcb QT_XCB_GL_INTEGRATION=xcb_egl QT_SCALE_FACTOR="$SCALE" python multi_tv_player.py
 ```
+
+Tested on a Steam Machine (4K TV) and a Steam Deck, both with the packages in an Arch Linux Distrobox
+(`pacman -S python python-pip pyside6 mpv mesa python-evdev python-pillow python-requests python-yaml noto-fonts`,
+then `pip install mpv screeninfo`).
 
 `QT_XCB_GL_INTEGRATION=xcb_egl` lets mpv keep VA-API frames on the GPU (decoder `vaapi`, not `vaapi-copy`): on the
 Steam Machine a 3x3 grid uses about a third of the CPU.
