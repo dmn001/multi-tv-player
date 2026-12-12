@@ -381,6 +381,8 @@ class OverlayControls(QWidget):
         self.channel_dropdown = QComboBox()
         self.channel_dropdown.wheelEvent = lambda event: event.ignore()
         self.channel_dropdown.setMaxVisibleItems(30)
+        self.channel_dropdown.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.channel_dropdown.setMinimumContentsLength(12)   # can shrink to fit a small grid tile
         
         # Fix dropdown rendering behind the main window when "Always on Top" is active
         popup = self.channel_dropdown.view().window()
@@ -598,8 +600,12 @@ class OverlayControls(QWidget):
         if not self.target_widget.isVisible() or self.target_widget.width() == 0:
             return
         
-        self.adjustSize()
         rect = self.target_widget.geometry()
+        # Never wider than its own screen (the channel name box shrinks; it used to run into the next tile)
+        self.setMaximumWidth(rect.width())
+        self.adjustSize()
+        if self.width() > rect.width():
+            self.resize(rect.width(), self.height())
         top_left = self.target_widget.mapToGlobal(QPoint(0, 0))
         
         x = top_left.x() + (rect.width() - self.width()) // 2
@@ -1225,6 +1231,32 @@ class MultiPlayerApp(QMainWindow):
         for k in [k for k in self.sync_badges if k not in live]:
             self.sync_badges.pop(k).deleteLater()
 
+    def pad_flash_guide(self):
+        """Guide off: show the selected screen's guide for a few seconds, like hovering on the PC."""
+        if getattr(self, 'epg_mode', 'locked') != 'hover' or not self.epg_overlays:
+            return
+        idx = self.single_fs_index if self.single_fs_active else min(self.pad_sel, len(self.epg_overlays) - 1)
+        if not (0 <= idx < len(self.epg_overlays)):
+            return
+        new = self.epg_overlays[idx]
+        old = getattr(self, 'pad_epg', None)
+        if old is not None and old is not new:
+            old.fade_out()
+        self.pad_epg = new
+        new.update_position()
+        new.fade_in()
+        if not hasattr(self, 'pad_epg_timer'):
+            self.pad_epg_timer = QTimer(self)
+            self.pad_epg_timer.setSingleShot(True)
+            self.pad_epg_timer.setInterval(4000)
+            self.pad_epg_timer.timeout.connect(self._pad_epg_done)
+        self.pad_epg_timer.start()
+
+    def _pad_epg_done(self):
+        e, self.pad_epg = getattr(self, 'pad_epg', None), None
+        if e is not None and getattr(self, 'epg_mode', 'locked') == 'hover':
+            e.fade_out()
+
     def update_pad_highlight(self, show=False):
         """Put the controller frame on the selected tile (show=True: a press, so show it and restart the fade)."""
         hl = getattr(self, 'pad_hl', None)
@@ -1280,7 +1312,7 @@ class MultiPlayerApp(QMainWindow):
         if getattr(self, 'epg_mode', 'locked') == 'hover':
             all_overlays.extend(getattr(self, 'epg_overlays', []))
         for overlay in all_overlays:
-            if overlay is getattr(self, 'pad_bar', None):
+            if overlay is getattr(self, 'pad_bar', None) or overlay is getattr(self, 'pad_epg', None):
                 continue                       # opened with the controller: it closes itself
             target = overlay.target_widget
             if not target.isVisible():
@@ -1665,6 +1697,8 @@ class MultiPlayerApp(QMainWindow):
         if name not in ("stats", "x", "y", "start", "quit", "back") and getattr(self, "pad_bar", None) is None:
             # after the layout settles (full screen <-> grid), frame the selected tile
             QTimer.singleShot(60, lambda: self.update_pad_highlight(show=True))
+            if name in ("up", "down", "left", "right", "a", "b", "lb", "rb"):
+                QTimer.singleShot(80, self.pad_flash_guide)
 
     PAD_FOCUS_STYLE = "QPushButton { border: 3px solid #2A9BF0; background-color: rgba(42, 155, 240, 120); }"
 
