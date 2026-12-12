@@ -1157,7 +1157,7 @@ class MultiPlayerApp(QMainWindow):
 
         # Game controller (Linux / Steam Machine; see gamepad.py). D-pad picks a screen (its sound on),
         # A = full screen / back, B = back, D-pad in full screen = surf, X = subtitles, Y = guide,
-        # LB / RB = channel group, Start = mute all / unmute. Quit with the Steam button -> Exit game.
+        # LB / RB = channel group, Start = mute all / unmute. Hold B (1.5 s) = quit (or Steam button -> Exit game).
         self.sync_badges = {}
         self.sync_timer = QTimer(self)
         self.sync_timer.setInterval(250)
@@ -1657,11 +1657,15 @@ class MultiPlayerApp(QMainWindow):
 
     def on_gamepad(self, name):
         self._on_gamepad(name)
-        if name not in ("stats", "x", "y", "start"):
+        if name not in ("stats", "x", "y", "start", "quit"):
             # after the layout settles (full screen <-> grid), frame the selected tile
             QTimer.singleShot(60, lambda: self.update_pad_highlight(show=True))
 
     def _on_gamepad(self, name):
+        if name == "quit":           # B held 1.5 s: back to Steam
+            print("Gamepad: B held -> quit")
+            self.close()
+            return
         if name == "stats":          # diagnostics (test pipe only)
             for i, pl in enumerate(self.players):
                 if hasattr(pl, 'catchup_tick'):

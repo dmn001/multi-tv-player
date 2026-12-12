@@ -20,6 +20,8 @@ except ImportError:  # Windows / no evdev: no controller support
 
 from PySide6.QtCore import QObject, Signal
 
+QUIT_HOLD_S = 1.5                  # hold B this long to quit the player
+
 BUTTONS = {
     "BTN_SOUTH": "a", "BTN_A": "a",
     "BTN_EAST": "b", "BTN_B": "b",
@@ -79,6 +81,7 @@ class Gamepad(QObject):
                 continue
             print(f"Gamepad: {dev.name} ({dev.path})")
             stick = {}                 # axis -> -1 / 0 / 1 (so a held stick is one press)
+            hold = None                # timer for "hold B to quit"
             ranges = {}
             try:
                 for code, info in dev.capabilities().get(ecodes.EV_ABS, []):
@@ -86,6 +89,14 @@ class Gamepad(QObject):
                 for e in dev.read_loop():
                     if self._stop:
                         return
+                    if e.type == ecodes.EV_KEY and e.code == ecodes.BTN_EAST:
+                        # Hold B for QUIT_HOLD_S = quit (a tap is still "back")
+                        if e.value == 1:
+                            hold = threading.Timer(QUIT_HOLD_S, lambda: self.pressed.emit("quit"))
+                            hold.daemon = True
+                            hold.start()
+                        elif e.value == 0 and hold is not None:
+                            hold.cancel()
                     if e.type == ecodes.EV_KEY and e.value == 1:
                         names = ecodes.BTN.get(e.code) or ecodes.KEY.get(e.code)
                         for n in names if isinstance(names, (list, tuple)) else [names]:   # A/B/X/Y come as a tuple of aliases
