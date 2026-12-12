@@ -22,7 +22,7 @@ A multi-view player for **Tvheadend**: watch up to 9 live channels at once in a 
 * **Interactive Hover Controls:** Move your mouse over any feed to reveal quick actions: Mute, Subtitles, Screenshot, and Fullscreen toggles.
 * **Numpad Quick-Switch:** Press keys `1`–`9` to instantly isolate the corresponding channel, expanding it to full screen and soloing its audio.
 * **Instant Group Switching:** Channels shared between groups keep playing and just move to their new spot (e.g. 3x3 → 2x2), and 1x1 takes over the first tile as-is. Channels a group drops keep playing hidden for a minute, so switching straight back is instant too.
-* **Background Unloading:** Watch one channel full screen for a minute and the hidden channels are stopped to save bandwidth, tuners, CPU and battery. They resume automatically when shown again (set `background_unload_minutes` in the config; `0` disables it).
+* **Background Unloading:** Watch one channel full screen for 5 minutes (1 minute on a Steam Deck) and the hidden channels are stopped to save bandwidth, tuners, CPU and battery. They resume automatically when shown again (set `background_unload_minutes` in the config; `0` disables it).
 * **Global Control Panel:** A floating companion window provides system-wide toggles (Mute All, Unmute All, Subs, Combined Screenshots) and lets you instantly switch between your predefined channel groups.
 
 ---
@@ -144,7 +144,7 @@ It's safe to run again (finished steps are skipped) and changes nothing outside 
 
 The shortcut runs `run_steamos.sh`, which starts the player in the container and scales the UI to the screen's
 height / 1080: the same layout on a 4K TV (2x, sharper) or a Steam Deck (1280x800, 0.74). On a screen under 1000 px
-high (the Deck handheld) it also uses 2x guide text and hides subtitles in big grids. Its log is
+high (the Deck handheld) it also uses 2x guide text, hides subtitles in big grids and stops hidden channels after 1 minute (battery). Its log is
 `~/.cache/multi-tv-player.log`.
 
 Guide options (environment): `MTV_GUIDE_FONT_SCALE` (guide text size), `MTV_GUIDE_COMPACT=1` (grid guide one line
