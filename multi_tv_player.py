@@ -95,10 +95,10 @@ class ChannelOverlay(QWidget):
         self.clip_widget = QWidget(self)
         self.clip_widget.setAttribute(Qt.WA_TranslucentBackground, True)
         self.clip_widget.setStyleSheet("background-color: transparent;")
-        self.clip_widget.setGeometry(14, 4, 180, 100)
+        self.clip_widget.setGeometry(14, 4, getattr(self, 'clip_w', 180), 100)
         
         self.label = OutlinedLabel(initial_text, self.clip_widget)
-        self.label.setGeometry(0, 0, 180, 100)
+        self.label.setGeometry(0, 0, getattr(self, 'clip_w', 180), 100)
         self.label.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         
         self.label.setStyleSheet("""
@@ -155,8 +155,8 @@ class ChannelOverlay(QWidget):
             return
             
         self.anim_group.stop()
-        self.clip_widget.setGeometry(14, 4, 180, 100)
-        self.label.setGeometry(0, 0, 180, 100)
+        self.clip_widget.setGeometry(14, 4, getattr(self, 'clip_w', 180), 100)
+        self.label.setGeometry(0, 0, getattr(self, 'clip_w', 180), 100)
         self.setWindowOpacity(1.0)
         self.update_position()
         self.show()
@@ -189,6 +189,11 @@ class MuteOverlay(ChannelOverlay):
         except:
             pass
             
+        # Wide enough for "SUB OFF"; sits under the channel number (both live in the top-left corner)
+        self.clip_w = 300
+        self.setFixedSize(320, 140)
+        self.clip_widget.setGeometry(14, 4, self.clip_w, 100)
+        self.label.setGeometry(0, 0, self.clip_w, 100)
         # Re-apply stylesheet with smaller font for text instead of emoji
         self.label.setStyleSheet("""
             QLabel {
@@ -208,7 +213,7 @@ class MuteOverlay(ChannelOverlay):
         if not hasattr(self, 'target_widget') or not self.target_widget.isVisible() or self.target_widget.width() == 0:
             return
             
-        top_left = self.target_widget.mapToGlobal(QPoint(50, 0))
+        top_left = self.target_widget.mapToGlobal(QPoint(0, 84))   # the line under the channel number
         x, y = top_left.x(), top_left.y()
         self.move(x, y)
 
@@ -491,6 +496,7 @@ class OverlayControls(QWidget):
 
     def toggle_subtitles(self):
         self.set_subtitles(not self.sub_state)
+        self.master_app.flash_status([self.index], "SUB ON" if self.sub_state else "SUB OFF")
 
     def set_subtitles(self, state):
         if state:
@@ -2416,6 +2422,7 @@ class MultiPlayerApp(QMainWindow):
             self.mute_all()
         else:
             self.unmute_all()
+        self.flash_status(self._visible_tiles(), "MUTE" if any_unmuted else "VOL")
 
     def handle_sub_toggle(self):
         if not self.players: return
@@ -2424,6 +2431,18 @@ class MultiPlayerApp(QMainWindow):
             self.subs_all_off()
         else:
             self.subs_all_on()
+        self.flash_status(self._visible_tiles(), "SUB OFF" if any_subs_on else "SUB ON")
+
+    def _visible_tiles(self):
+        if self.single_fs_active:
+            return [self.single_fs_index]
+        return list(range(len(self.videos)))
+
+    def flash_status(self, indexes, text):
+        """Show "MUTE" / "VOL" / "SUB ON" / "SUB OFF" for a few seconds in the top-left of these screens."""
+        for i in indexes:
+            if 0 <= i < len(getattr(self, 'mute_overlays', [])):
+                self.mute_overlays[i].show_icon(text)
 
     def handle_number_shortcut(self, idx):
         if idx >= len(self.players):
