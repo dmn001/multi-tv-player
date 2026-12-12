@@ -322,6 +322,22 @@ class MpvInstance:
         pass
 
 
+def _native_display():
+    """Qt's X11 / Wayland display for mpv's renderer. With it (and EGL: QT_XCB_GL_INTEGRATION=xcb_egl on X11)
+    VA-API frames stay on the GPU ("vaapi") instead of being copied back to the CPU and up again ("vaapi-copy")."""
+    try:
+        from PySide6.QtGui import QGuiApplication
+        ni = QGuiApplication.instance().nativeInterface()
+        name = type(ni).__name__
+        if name == 'QX11Application' and ni.display():
+            return {'x11_display': ni.display()}
+        if name == 'QWaylandApplication' and ni.display():
+            return {'wl_display': ni.display()}
+    except Exception:
+        pass
+    return {}
+
+
 class MpvVideoWidget(QOpenGLWidget):
     """The tile's video surface: mpv renders each frame into this widget's framebuffer."""
     frame_ready = Signal()
@@ -359,7 +375,7 @@ class MpvVideoWidget(QOpenGLWidget):
         if self.player is None:
             return
         self.ctx = mpv.MpvRenderContext(self.player.mpv, 'opengl',
-                                        opengl_init_params={'get_proc_address': _PROC_FN})
+                                        opengl_init_params={'get_proc_address': _PROC_FN}, **_native_display())
         self.ctx.update_cb = self.frame_ready.emit         # from mpv's thread; queued to the GUI thread
         if self.player._want_play:
             self.player.play()
