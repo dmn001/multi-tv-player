@@ -1,12 +1,11 @@
-"""mpv video backend for the multi TV player (Linux / Steam Machine).
+"""mpv video for the multi TV player (Windows and Linux, including the Steam Machine).
 
-VLC 3 draws into X windows (set_xwindow), and under Xwayland / gamescope those frames don't reach the screen
-reliably (pictures freeze or go blocky). Here libmpv decodes (VA-API) and the frames are drawn by Qt itself in a
-QOpenGLWidget, so they always show. Tested: 3x3 HD at 25 fps on every tile (see mpv_grid_test.py).
+libmpv decodes (on the GPU where it can) and Qt draws the frames itself in a QOpenGLWidget, so the overlays can be
+ordinary child widgets on top of the video. (The player used VLC until 2026-12: VLC drew into its own native
+window, which covered everything, and froze under Xwayland / gamescope.)
 
-The classes answer to the small part of python-vlc's API that multi_tv_player.py uses, so the player code barely
-changes: Instance.media_new / media_player_new, MediaPlayer play / stop / set_media / mute / subtitle tracks /
-snapshot / "playing" event. Use it with MTV_BACKEND=mpv (default on Linux, see multi_tv_player.py).
+The classes keep the small, python-vlc-shaped API the player was written against: Instance.media_new /
+media_player_new, MediaPlayer play / stop / set_media / mute / subtitle tracks / snapshot / "playing" event.
 
 Note: libmpv needs LC_NUMERIC=C, and Qt changes the locale when QApplication starts, so the player resets it after.
 """
@@ -233,9 +232,6 @@ class MpvPlayer:
     def get_state(self):
         return self._state
 
-    def get_xwindow(self):
-        return 0
-
     # --- sound ----------------------------------------------------------------------------------------------
     def audio_get_mute(self):
         return 1 if self._muted else 0
@@ -279,12 +275,6 @@ class MpvPlayer:
             return 0
         except Exception:
             return -1
-
-    def video_set_mouse_input(self, _on):
-        pass
-
-    def video_set_key_input(self, _on):
-        pass
 
 
 # Live catch-up (same idea as the Android TV apps): hold ~0.3 s of buffer, drain any more by playing faster.
