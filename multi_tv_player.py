@@ -60,7 +60,7 @@ class OutlinedLabel(QLabel):
         painter.setPen(Qt.black)
         painter.setFont(self.font())
         
-        outline_width = 3
+        outline_width = 2
         for dx in range(-outline_width, outline_width + 1):
             for dy in range(-outline_width, outline_width + 1):
                 if dx == 0 and dy == 0:
@@ -99,6 +99,7 @@ class ChannelOverlay(QWidget):
     def __init__(self, master_app, target_widget, channel_number, override_number=None):
         super().__init__(target_widget)
         self.target_widget = target_widget
+        self.master_app = master_app
         self.real_channel_number = str(channel_number)
         self.override_number = str(override_number) if override_number else None
         self.has_shown_override = False
@@ -109,17 +110,17 @@ class ChannelOverlay(QWidget):
         make_child_overlay(self, target_widget)
         self.setStyleSheet("background-color: transparent;")
         
-        self.setFixedSize(200, 140)
+        self.setFixedSize(120, 84)
         self.setWindowOpacity(1.0)
         
         # Clip widget acts as the window blind pulling down
         self.clip_widget = QWidget(self)
         self.clip_widget.setAttribute(Qt.WA_TranslucentBackground, True)
         self.clip_widget.setStyleSheet("background-color: transparent;")
-        self.clip_widget.setGeometry(14, 4, getattr(self, 'clip_w', 180), 100)
+        self.clip_widget.setGeometry(8, 2, getattr(self, 'clip_w', 110), 60)
         
         self.label = OutlinedLabel(initial_text, self.clip_widget)
-        self.label.setGeometry(0, 0, getattr(self, 'clip_w', 180), 100)
+        self.label.setGeometry(0, 0, getattr(self, 'clip_w', 110), 60)
         self.label.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         
         self.label.setStyleSheet("""
@@ -127,7 +128,7 @@ class ChannelOverlay(QWidget):
                 background-color: transparent;
                 color: #f7d04f;
                 font-family: 'Arial Rounded MT Bold', 'Helvetica Rounded', 'Arial Black', sans-serif;
-                font-size: 72px;
+                font-size: 43px;
                 font-weight: bold;
             }
         """)
@@ -151,12 +152,12 @@ class ChannelOverlay(QWidget):
         
     def start_wipe(self):
         # Start exactly where show_number put it (it used to start 6-16 px off, so the number jumped)
-        w = getattr(self, 'clip_w', 180)
-        self.anim_clip.setStartValue(QRect(14, 4, w, 100))
-        self.anim_clip.setEndValue(QRect(14, 104, w, 0))
+        w = getattr(self, 'clip_w', 110)
+        self.anim_clip.setStartValue(QRect(8, 2, w, 60))
+        self.anim_clip.setEndValue(QRect(8, 62, w, 0))
         
-        self.anim_label.setStartValue(QRect(0, 0, w, 100))
-        self.anim_label.setEndValue(QRect(0, -100, w, 100))
+        self.anim_label.setStartValue(QRect(0, 0, w, 60))
+        self.anim_label.setEndValue(QRect(0, -60, w, 60))
         
         self.anim_group.start()
         
@@ -177,8 +178,8 @@ class ChannelOverlay(QWidget):
             return
             
         self.anim_group.stop()
-        self.clip_widget.setGeometry(14, 4, getattr(self, 'clip_w', 180), 100)
-        self.label.setGeometry(0, 0, getattr(self, 'clip_w', 180), 100)
+        self.clip_widget.setGeometry(8, 2, getattr(self, 'clip_w', 110), 60)
+        self.label.setGeometry(0, 0, getattr(self, 'clip_w', 110), 60)
         self.setWindowOpacity(1.0)
         self.update_position()
         self.show()
@@ -211,23 +212,28 @@ class MuteOverlay(ChannelOverlay):
         except:
             pass
             
-        # Wide enough for "SUB OFF"; sits under the channel number (both live in the top-left corner)
-        self.clip_w = 300
-        self.setFixedSize(320, 140)
-        self.clip_widget.setGeometry(14, 4, self.clip_w, 100)
-        self.label.setGeometry(0, 0, self.clip_w, 100)
+        # Wide enough for "SUB OFF"; in the tile's top-left corner (the channel number steps aside for it)
+        self.clip_w = 190
+        self.setFixedSize(200, 84)
+        self.clip_widget.setGeometry(8, 2, self.clip_w, 60)
+        self.label.setGeometry(0, 0, self.clip_w, 60)
         # Re-apply stylesheet with smaller font for text instead of emoji
         self.label.setStyleSheet("""
             QLabel {
                 background-color: transparent;
                 color: #f7d04f;
                 font-family: 'Arial Rounded MT Bold', 'Helvetica Rounded', 'Arial Black', sans-serif;
-                font-size: 48px;
+                font-size: 29px;
                 font-weight: bold;
             }
         """)
             
     def show_icon(self, icon_str):
+        for o in getattr(self.master_app, 'channel_overlays', []):   # same corner: hide this tile's number
+            if getattr(o, 'target_widget', None) is self.target_widget and shiboken6.isValid(o):
+                o.anim_group.stop()
+                o.hide_timer.stop()
+                o.hide()
         self.label.setText(icon_str)
         self.show_number()
         
@@ -235,7 +241,7 @@ class MuteOverlay(ChannelOverlay):
         if not hasattr(self, 'target_widget') or not self.target_widget.isVisible() or self.target_widget.width() == 0:
             return
             
-        self.move(0, 84)                                 # the line under the channel number
+        self.move(0, 0)                                  # the tile's top-left corner
 
 
 def fast_start():
