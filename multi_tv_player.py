@@ -1016,8 +1016,13 @@ class MultiPlayerApp(QMainWindow):
         # Force VLC to use Direct3D11, as older renderers (Direct3D9) often create a 1px border
         if sys.platform == 'win32':
             self.instance = vlc.Instance('--quiet', '--network-caching=100', "--aout=directsound", "--vout=direct3d11", "--no-keyboard-events")
+        elif os.environ.get("MTV_BACKEND", "mpv") == "mpv":
+            # Linux (Steam Machine): libmpv drawn inside Qt (mpv_backend.py). VLC 3's X-window output froze /
+            # went blocky under Xwayland / gamescope; mpv played 3x3 HD cleanly.
+            from mpv_backend import MpvInstance
+            self.instance = MpvInstance(cache_ms=int(os.environ.get("MTV_CACHE_MS", "1000")))
         else:
-            # Linux (Steam Machine): let VLC pick the outputs; decode on the GPU (VA-API) where it can
+            # Linux with MTV_BACKEND=vlc: let VLC pick the outputs; decode on the GPU (VA-API) where it can
             hw = os.environ.get("MTV_VLC_HW", "any")     # "none" = decode on the CPU
             cache = os.environ.get("MTV_VLC_CACHE", "100")   # ms of network buffer
             self.instance = vlc.Instance('--quiet', f'--network-caching={cache}', f"--avcodec-hw={hw}", "--no-keyboard-events", "--no-mouse-events",
@@ -1838,8 +1843,12 @@ class MultiPlayerApp(QMainWindow):
         player.set_media(media)
         media.release()  # player keeps its own reference
 
-        video_widget = QFrame(self)
-        video_widget.setFrameShape(QFrame.NoFrame)
+        if getattr(self.instance, 'media_player_new', None) and type(self.instance).__name__ == 'MpvInstance':
+            from mpv_backend import MpvVideoWidget
+            video_widget = MpvVideoWidget(self)          # mpv draws into this (OpenGL), not an X window
+        else:
+            video_widget = QFrame(self)
+            video_widget.setFrameShape(QFrame.NoFrame)
         video_widget.setStyleSheet("background-color: black; border: none;")
         # Add to the grid (which reparents it) BEFORE VLC gets its window handle
         self.grid_layout.addWidget(video_widget, i // self.grid_cols, i % self.grid_cols)
@@ -2079,6 +2088,9 @@ class MultiPlayerApp(QMainWindow):
                     o.show_instantly()
 
     def set_vlc_video_widget(self, player, widget):
+        if hasattr(widget, 'attach'):                  # mpv backend: the GL widget renders the player
+            widget.attach(player)
+            return
         if sys.platform.startswith('linux'):
             player.set_xwindow(widget.winId())
         elif sys.platform == "win32":
@@ -2461,6 +2473,8 @@ if __name__ == "__main__":
         sys.exit(1)
 
     q_app = QApplication(sys.argv)
+    import locale
+    locale.setlocale(locale.LC_NUMERIC, "C")         # libmpv (Linux backend) needs it; Qt changed it
     main_app = MultiPlayerApp(config)
     
     # By default show video window full screen on the non-primary monitor

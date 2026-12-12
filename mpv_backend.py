@@ -1,0 +1,282 @@
+"""mpv video backend for the multi TV player (Linux / Steam Machine).
+
+VLC 3 draws into X windows (set_xwindow), and under Xwayland / gamescope those frames don't reach the screen
+reliably (pictures freeze or go blocky). Here libmpv decodes (VA-API) and the frames are drawn by Qt itself in a
+QOpenGLWidget, so they always show. Tested: 3x3 HD at 25 fps on every tile (see mpv_grid_test.py).
+
+The classes answer to the small part of python-vlc's API that multi_tv_player.py uses, so the player code barely
+changes: Instance.media_new / media_player_new, MediaPlayer play / stop / set_media / mute / subtitle tracks /
+snapshot / "playing" event. Use it with MTV_BACKEND=mpv (default on Linux, see multi_tv_player.py).
+
+Note: libmpv needs LC_NUMERIC=C, and Qt changes the locale when QApplication starts, so the player resets it after.
+"""
+import os
+import threading
+
+import mpv
+from PySide6.QtCore import Signal
+from PySide6.QtGui import QOpenGLContext
+from PySide6.QtOpenGLWidgets import QOpenGLWidget
+
+
+def _proc_address(_, name):
+    ctx = QOpenGLContext.currentContext()
+    addr = ctx.getProcAddress(name.decode()) if ctx else 0
+    return int(addr) if addr else 0
+
+
+_PROC_FN = mpv.MpvGlGetProcAddressFn(_proc_address)   # keep a reference: libmpv calls it later
+
+
+class MpvMedia:
+    """Stands in for vlc.Media: just the URL (and the caching option the player sets for radio)."""
+    def __init__(self, url):
+        self.url = url
+        self.cache_ms = None
+
+    def add_option(self, opt):
+        if opt.startswith('network-caching='):
+            self.cache_ms = int(opt.split('=', 1)[1])
+
+    def release(self):
+        pass
+
+
+class MpvStats:
+    """A few of vlc.MediaStats' fields, for the "stats" test command."""
+    def __init__(self, player):
+        p = player.mpv
+        self.decoded_video = player.frames_drawn
+        self.displayed_pictures = player.frames_drawn
+        self.lost_pictures = p.frame_drop_count or 0
+        self.demux_corrupted = 0
+        self.demux_discontinuity = 0
+        self.input_bitrate = (p.video_bitrate or 0) / 8000.0 / 1000.0
+
+
+class _MediaRef:
+    def __init__(self, player):
+        self.player = player
+
+    def get_stats(self, st):
+        s = MpvStats(self.player)
+        for k, v in vars(s).items():
+            setattr(st, k, v)
+        return True
+
+
+class _EventManager:
+    """event_attach(type, cb) / event_detach(type): only "playing" (first picture after a (re)start) is used."""
+    def __init__(self, player):
+        self.player = player
+
+    def event_attach(self, _type, cb):
+        self.player.playing_callbacks.append(cb)
+
+    def event_detach(self, _type):
+        self.player.playing_callbacks.clear()
+
+
+class MpvPlayer:
+    """Stands in for vlc.MediaPlayer."""
+    def __init__(self, cache_ms=1000, hwdec=None):
+        self.mpv = mpv.MPV(vo='libmpv', hwdec=hwdec or os.environ.get('MTV_MPV_HWDEC', 'auto-safe'),
+                           cache='yes', demuxer_readahead_secs=max(0.1, cache_ms / 1000.0),
+                           keep_open='no', idle='yes', input_default_bindings=False, osc=False,
+                           sub_auto='no', ytdl=False, terminal=False)
+        self.media = None
+        self.widget = None
+        self.frames_drawn = 0
+        self.playing_callbacks = []
+        self._want_play = False
+        self._muted = False
+        self._state = 'Stopped'
+        self.mpv.register_event_callback(self._on_event)
+
+    # --- events ---------------------------------------------------------------------------------------------
+    def _on_event(self, ev):
+        eid = ev.event_id.value
+        if eid == mpv.MpvEventID.PLAYBACK_RESTART:      # first frame after load / seek: VLC's "Playing"
+            self._state = 'Playing'
+            for cb in list(self.playing_callbacks):
+                try:
+                    cb(None)
+                except Exception as e:
+                    print(f"mpv playing callback: {e}")
+        elif eid == mpv.MpvEventID.END_FILE:
+            self._state = 'Ended'
+
+    def event_manager(self):
+        return _EventManager(self)
+
+    # --- media / playback -----------------------------------------------------------------------------------
+    def set_media(self, media):
+        self.media = media
+
+    def get_media(self):
+        return _MediaRef(self) if self.media else None
+
+    def play(self):
+        self._want_play = True
+        if self.media is None:
+            return -1
+        if self.widget is None or self.widget.ctx is None:
+            return 0                                   # starts once the GL widget is ready (initializeGL)
+        self._state = 'Opening'
+        self.mpv.mute = self._muted
+        self.mpv.play(self.media.url)
+        return 0
+
+    def stop(self):
+        self._want_play = False
+        self._state = 'Stopped'
+        try:
+            self.mpv.command('stop')
+        except Exception:
+            pass
+
+    def release(self):
+        self._want_play = False
+        if self.widget is not None:
+            self.widget.detach()
+        try:
+            self.mpv.terminate()
+        except Exception:
+            pass
+
+    def get_state(self):
+        return self._state
+
+    def get_xwindow(self):
+        return 0
+
+    # --- sound ----------------------------------------------------------------------------------------------
+    def audio_get_mute(self):
+        return 1 if self._muted else 0
+
+    def audio_set_mute(self, muted):
+        self._muted = bool(muted)
+        try:
+            self.mpv.mute = self._muted
+        except Exception:
+            pass
+
+    # --- subtitles (VLC style: list of (id, name); -1 = off) ------------------------------------------------
+    def video_get_spu_description(self):
+        try:
+            subs = [t for t in (self.mpv.track_list or []) if t.get('type') == 'sub']
+        except Exception:
+            return []
+        if not subs:
+            return []
+        out = [(-1, b'Disable')]
+        for t in subs:
+            name = t.get('title') or t.get('lang') or f"Track {t.get('id')}"
+            out.append((int(t['id']), str(name).encode()))
+        return out
+
+    def video_get_spu(self):
+        sid = self.mpv.sid
+        return int(sid) if sid not in (None, False, 'no') else -1
+
+    def video_set_spu(self, track_id):
+        self.mpv.sid = 'no' if track_id is None or track_id < 0 else int(track_id)
+        return 0
+
+    # --- misc -----------------------------------------------------------------------------------------------
+    def video_take_snapshot(self, _num, path, _w, _h):
+        try:
+            self.mpv.screenshot_to_file(path, includes='subtitles')
+            return 0
+        except Exception:
+            return -1
+
+    def video_set_mouse_input(self, _on):
+        pass
+
+    def video_set_key_input(self, _on):
+        pass
+
+
+class MpvInstance:
+    """Stands in for vlc.Instance."""
+    def __init__(self, cache_ms=1000):
+        self.cache_ms = cache_ms
+
+    def media_new(self, url):
+        return MpvMedia(url)
+
+    def media_player_new(self):
+        return MpvPlayer(cache_ms=self.cache_ms)
+
+    def release(self):
+        pass
+
+
+class MpvVideoWidget(QOpenGLWidget):
+    """The tile's video surface: mpv renders each frame into this widget's framebuffer."""
+    frame_ready = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.player = None
+        self.ctx = None
+        self._lock = threading.Lock()
+        self.frame_ready.connect(self.update)
+
+    def attach(self, player):
+        self.player = player
+        player.widget = self
+        if self.ctx is None and self.isValid():
+            self.makeCurrent()
+            self._make_ctx()
+            self.doneCurrent()
+
+    def detach(self):
+        with self._lock:
+            if self.ctx is not None:
+                try:
+                    self.makeCurrent()
+                    self.ctx.free()
+                    self.doneCurrent()
+                except Exception:
+                    pass
+                self.ctx = None
+        if self.player is not None:
+            self.player.widget = None
+        self.player = None
+
+    def _make_ctx(self):
+        if self.player is None:
+            return
+        self.ctx = mpv.MpvRenderContext(self.player.mpv, 'opengl',
+                                        opengl_init_params={'get_proc_address': _PROC_FN})
+        self.ctx.update_cb = self.frame_ready.emit         # from mpv's thread; queued to the GUI thread
+        if self.player._want_play:
+            self.player.play()
+
+    def initializeGL(self):
+        self.context().aboutToBeDestroyed.connect(self._ctx_lost)
+        self._make_ctx()
+
+    def _ctx_lost(self):
+        # The GL context goes when the widget is reparented to another window: free mpv's side, rebuild later
+        with self._lock:
+            if self.ctx is not None:
+                try:
+                    self.makeCurrent()
+                    self.ctx.free()
+                    self.doneCurrent()
+                except Exception:
+                    pass
+                self.ctx = None
+
+    def paintGL(self):
+        with self._lock:
+            if self.ctx is None:
+                return
+            r = self.devicePixelRatio()
+            self.ctx.render(flip_y=True, opengl_fbo={'w': int(self.width() * r), 'h': int(self.height() * r),
+                                                     'fbo': self.defaultFramebufferObject()})
+        if self.player is not None:
+            self.player.frames_drawn += 1
