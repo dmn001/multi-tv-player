@@ -83,6 +83,9 @@ class MpvPlayer:
     def __init__(self, cache_ms=1000, hwdec=None):
         self.mpv = mpv.MPV(vo='libmpv', hwdec=hwdec or os.environ.get('MTV_MPV_HWDEC', 'auto-safe'),
                            cache='yes', demuxer_readahead_secs=30, force_seekable=True,
+                           # ffmpeg reads 5 s of a stream to analyse it before playing, which left every screen
+                           # 5 s behind live at the start. 1 s still finds the video, audio and DVB subtitles.
+                           demuxer_lavf_analyzeduration=float(os.environ.get('MTV_MPV_ANALYZE', '1.0')),
                            keep_open='no', idle='yes', input_default_bindings=False, osc=False,
                            sub_auto='no', ytdl=False, terminal=False)
         self.media = None
@@ -108,6 +111,8 @@ class MpvPlayer:
             if self._await_first:
                 self._await_first = False
                 self.first_pic = time.monotonic()
+                if getattr(self, 'play_at', None):
+                    print(f"mpv: first picture {self.first_pic - self.play_at:.1f}s after play")
             for cb in list(self.playing_callbacks):
                 try:
                     cb(None)
@@ -194,6 +199,7 @@ class MpvPlayer:
             return 0                                   # starts once the GL widget is ready (initializeGL)
         self._state = 'Opening'
         self._await_first = True
+        self.play_at = time.monotonic()
         self.first_pic = None
         self.mpv.mute = self._muted
         self.mpv.play(self.media.url)

@@ -1108,10 +1108,20 @@ class MultiPlayerApp(QMainWindow):
         self.single_fs_index = -1
 
         self.config = config
-        self.load_channels_from_url()
+        wanted = {n for g in self.config['stream_groups'].values() for n in g}
+        for attempt in range(4):
+            # The channel list sometimes comes back empty or short at start-up (seen on the Steam Machine):
+            # try again before giving up on any channel, instead of crashing on the first missing number.
+            self.load_channels_from_url()
+            missing = [n for n in wanted if n not in self.channels_by_number]
+            if not missing:
+                break
+            print(f"Channel list: {len(missing)} of {len(wanted)} channels missing, retrying ({attempt + 1})")
+            time.sleep(2)
         self._build_channel_dropdown_model()
 
-        self.stream_groups_numbers = list(self.config['stream_groups'].values())
+        self.stream_groups_numbers = [[n for n in g if n in self.channels_by_number]
+                                      for g in self.config['stream_groups'].values()]
         self.all_groups_labels = list(self.config['stream_groups'].keys())
         self.stream_groups = [
             [self.channels_by_number[number] for number in group] for group in self.stream_groups_numbers
