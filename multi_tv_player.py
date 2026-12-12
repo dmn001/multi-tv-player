@@ -323,8 +323,9 @@ class SyncBadge(QWidget):
             p.drawText(r, Qt.AlignRight | Qt.AlignVCenter, self.text)
 
 
-GUIDE_FONT_SCALE = float(os.environ.get("MTV_GUIDE_FONT_SCALE", "1.0"))   # guide text size (1.6 on a Steam Deck)
-GUIDE_COMPACT = os.environ.get("MTV_GUIDE_COMPACT") == "1"   # grid guide = time bar + title only (small screens)
+GUIDE_FONT_SCALE = float(os.environ.get("MTV_GUIDE_FONT_SCALE", "1.0"))   # guide text size (2.0 on a Steam Deck)
+GUIDE_COMPACT = os.environ.get("MTV_GUIDE_COMPACT") == "1"   # grid guide: one line each, cut off with "..." (small screens)
+GUIDE_FS_SCALE = 1.0 + (GUIDE_FONT_SCALE - 1.0) * 0.6        # full screen has room, so it grows less
 FS_GUIDE_SIDE = 170        # px kept free either side of the full-screen guide (more when the clock is on)
 DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
@@ -872,7 +873,7 @@ class OverlayControls(QWidget):
         super().mouseDoubleClickEvent(event)
 
 from PySide6.QtGui import QPainter, QColor, QFont, QPen
-from PySide6.QtCore import QRect, Qt
+from PySide6.QtCore import QRect, QSize, Qt
 
 class SmoothProgressBar(QWidget):
     def __init__(self, parent=None):
@@ -890,7 +891,8 @@ class SmoothProgressBar(QWidget):
 
     def set_fullscreen(self, is_fs):
         self.is_fs = is_fs
-        self.setFixedHeight(34 if is_fs else 24)
+        self.scale = GUIDE_FS_SCALE if is_fs else GUIDE_FONT_SCALE
+        self.setFixedHeight(round((34 if is_fs else 24) * self.scale))
         self.update()
 
     def update_data(self, start_ts, stop_ts, start_str, stop_str):
@@ -935,7 +937,7 @@ class SmoothProgressBar(QWidget):
         
         painter.setPen(QPen(Qt.white))
         font = painter.font()
-        font.setPointSize(14 if self.is_fs else 10)
+        font.setPointSizeF((14 if self.is_fs else 10) * min(1.6, getattr(self, 'scale', 1.0)))   # three texts share the bar
         font.setBold(True)
         painter.setFont(font)
         
@@ -963,6 +965,37 @@ class SmoothProgressBar(QWidget):
             right_text = f"{rem_mins:02d}:{rem_secs:02d}"
         painter.drawText(rect.adjusted(0, 0, -margin, 0), Qt.AlignRight | Qt.AlignVCenter, right_text)
         painter.end()
+
+class GuideLabel(QLabel):
+    """QLabel that, with set_elide(True), shows one line cut off with "..." instead of wrapping."""
+    _elide = False
+
+    def set_elide(self, on):
+        self._elide = on
+        self.setWordWrap(not on)
+        self.updateGeometry()
+
+    def minimumSizeHint(self):
+        sz = super().minimumSizeHint()
+        return QSize(0, self.fontMetrics().height()) if self._elide else sz
+
+    def sizeHint(self):
+        sz = super().sizeHint()
+        return QSize(sz.width(), self.fontMetrics().height()) if self._elide else sz
+
+    def hasHeightForWidth(self):
+        return False if self._elide else super().hasHeightForWidth()
+
+    def paintEvent(self, event):
+        if not self._elide:
+            return super().paintEvent(event)
+        p = QPainter(self)
+        p.setPen(self.palette().color(self.foregroundRole()))
+        p.setFont(self.font())
+        p.drawText(self.rect(), Qt.AlignLeft | Qt.AlignVCenter,
+                   self.fontMetrics().elidedText(self.text(), Qt.ElideRight, self.width()))
+        p.end()
+
 
 class EPGOverlay(QWidget):
     def __init__(self, master_app, target_widget, channel_name):
@@ -1000,14 +1033,14 @@ class EPGOverlay(QWidget):
         
         self.progress_bar = SmoothProgressBar()
         
-        self.now_label = QLabel("NOW: Fetching EPG...")
+        self.now_label = GuideLabel("NOW: Fetching EPG...")
         self.now_label.setStyleSheet("font-weight: bold; font-size: 14px;")
         
-        self.desc_label = QLabel("")
+        self.desc_label = GuideLabel("")
         self.desc_label.setStyleSheet("font-size: 12px; color: #dddddd;")
         self.desc_label.setWordWrap(True)
         
-        self.next_label = QLabel("")
+        self.next_label = GuideLabel("")
         self.next_label.setStyleSheet("font-size: 13px; color: #aaaaaa;")
         
         self.layout.addWidget(self.progress_bar)
@@ -1032,7 +1065,7 @@ class EPGOverlay(QWidget):
         """Width and text sizes for grid / full screen. MTV_GUIDE_FONT_SCALE enlarges the text and
         MTV_GUIDE_COMPACT=1 leaves only the time bar and title in the grid (a Steam Deck: big enough to read without
         covering the pictures; full screen still shows everything). Restyles only when something changed."""
-        s = GUIDE_FONT_SCALE
+        s = GUIDE_FS_SCALE if is_single_fs else GUIDE_FONT_SCALE
         w = self.target_widget.width() if hasattr(self, 'target_widget') else 1920
         if is_single_fs:
             # Full screen: use the width, leaving room either side for the channel number in the top-left corner
@@ -1043,18 +1076,15 @@ class EPGOverlay(QWidget):
         if key == getattr(self, '_font_key', None):
             return False
         self._font_key = key
-        self.now_label.setWordWrap(True)
-        self.next_label.setWordWrap(True)
         self.setFixedWidth(width)
         now_px, desc_px, next_px = (round(x * s) for x in sizes)
         self.now_label.setStyleSheet(f"font-weight: bold; font-size: {now_px}px; color: white; border: none; padding: 0px; margin: 0px; background: transparent;")
         self.desc_label.setStyleSheet(f"font-size: {desc_px}px; color: #dddddd; border: none; padding: 0px; margin: 0px; background: transparent;")
         self.progress_bar.set_fullscreen(is_single_fs)
         self.next_label.setStyleSheet(f"font-size: {next_px}px; color: #aaaaaa; border: none; padding: 0px; margin: 0px; background: transparent;")
-        compact = GUIDE_COMPACT and not is_single_fs
-        self.desc_label.setVisible(not compact)
-        self.next_label.setVisible(not compact)
-        self.now_label.setWordWrap(not compact)        # compact: one line, cut off with "..." by the label
+        compact = GUIDE_COMPACT and not is_single_fs    # grid on a small screen: three single lines
+        for lab in (self.now_label, self.desc_label, self.next_label):
+            lab.set_elide(compact)
         return True
 
     def update_position(self):
