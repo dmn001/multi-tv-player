@@ -2102,9 +2102,10 @@ class MultiPlayerApp(QMainWindow):
         if count == 0:
             return
         if self.single_fs_active:
-            if name in ("up", "left"):
+            # Up = next channel, down = previous, like a TV remote and the Live TV app on the Chromecast
+            if name in ("down", "left"):
                 self.handle_arrow_cycle(-1)
-            elif name in ("down", "right"):
+            elif name in ("up", "right"):
                 self.handle_arrow_cycle(1)
             elif name in ("a", "b"):
                 self.pad_sel = self.single_fs_index
