@@ -11,11 +11,8 @@ import re
 import yaml
 import random
 
-try:
-    import vlc   # optional: only for MTV_BACKEND=vlc (mpv is the default)
-except (ImportError, OSError):
-    vlc = None
-PLAYING_EVENT = vlc.EventType.MediaPlayerPlaying if vlc else "playing"
+PLAYING_EVENT = "playing"     # mpv_backend's only event: first picture after a (re)start
+import shiboken6
 from screeninfo import get_monitors
 from PIL import Image
 
@@ -74,11 +71,33 @@ class OutlinedLabel(QLabel):
         super().paintEvent(event)
 
 
+class _FollowTarget(QObject):
+    """Keeps a child overlay placed on its screen: re-run update_position() whenever the screen resizes."""
+    def __init__(self, overlay, target):
+        super().__init__(overlay)
+        self.overlay = overlay
+        target.installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        if event.type() in (QEvent.Resize, QEvent.Show) and self.overlay.isVisible():
+            self.overlay.update_position()
+        return False
+
+
+def make_child_overlay(widget, target, mouse=False):
+    """Overlays are ordinary child widgets of their screen's video widget (mpv draws with OpenGL inside Qt, so
+    widgets on top just work). They move with the screen for free; only a resize needs update_position().
+    (With VLC they had to be separate top-level windows, because VLC's native video window covered everything.)"""
+    widget.setAttribute(Qt.WA_TransparentForMouseEvents, not mouse)   # clicks fall through to the video
+    widget.setAttribute(Qt.WA_NoSystemBackground, True)
+    _FollowTarget(widget, target)
+
+
 class ChannelOverlay(QWidget):
     playing_signal = Signal()
 
     def __init__(self, master_app, target_widget, channel_number, override_number=None):
-        super().__init__(master_app)
+        super().__init__(target_widget)
         self.target_widget = target_widget
         self.real_channel_number = str(channel_number)
         self.override_number = str(override_number) if override_number else None
@@ -87,9 +106,7 @@ class ChannelOverlay(QWidget):
         initial_text = self.override_number if self.override_number else self.real_channel_number
         self.playing_signal.connect(self.show_number)
         
-        self.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput)
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        make_child_overlay(self, target_widget)
         self.setStyleSheet("background-color: transparent;")
         
         self.setFixedSize(200, 140)
@@ -146,8 +163,7 @@ class ChannelOverlay(QWidget):
     def update_position(self):
         if not self.target_widget.isVisible() or self.target_widget.width() == 0:
             return
-        top_left = self.target_widget.mapToGlobal(QPoint(0, 0))   # number in the tile's top-left corner
-        self.move(top_left)
+        self.move(0, 0)                                  # number in the tile's top-left corner
 
     def show_number(self):
         if hasattr(self, 'real_channel_number') and self.real_channel_number:
@@ -177,7 +193,7 @@ class ChannelOverlay(QWidget):
         self.em.event_attach(PLAYING_EVENT, self._on_playing_cb)
 
     def detach_player(self):
-        # Stop VLC calling back into this overlay before its player is released
+        # Stop the player calling back into this overlay before it is released
         try:
             if getattr(self, 'em', None) is not None:
                 self.em.event_detach(PLAYING_EVENT)
@@ -219,9 +235,7 @@ class MuteOverlay(ChannelOverlay):
         if not hasattr(self, 'target_widget') or not self.target_widget.isVisible() or self.target_widget.width() == 0:
             return
             
-        top_left = self.target_widget.mapToGlobal(QPoint(0, 84))   # the line under the channel number
-        x, y = top_left.x(), top_left.y()
-        self.move(x, y)
+        self.move(0, 84)                                 # the line under the channel number
 
 
 def fast_start():
@@ -238,10 +252,8 @@ class SyncBadge(QWidget):
     SHOW_S = 0.3                                   # only show catch-ups that start this far over the target
 
     def __init__(self, master_app, target_widget):
-        super().__init__(master_app)
-        self.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput)
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        super().__init__(target_widget)
+        make_child_overlay(self, target_widget)
         self.target_widget = target_widget
         self.text = ""
         self.color = self.GREEN
@@ -283,8 +295,7 @@ class SyncBadge(QWidget):
         self.d = int(14 * min(scale, 1.6))
         self.line_h = self.d + 16
         self.resize(int(300 * min(scale, 1.6)), self.line_h * (2 if self.text else 1))
-        top_right = t.mapToGlobal(t.rect().topRight())
-        self.move(top_right.x() - self.width() - 6, top_right.y() + 8)
+        self.move(t.width() - self.width() - 6, 8)
         if not self.isVisible():
             self.show()
         self.raise_()
@@ -312,6 +323,8 @@ class SyncBadge(QWidget):
             p.drawText(r, Qt.AlignRight | Qt.AlignVCenter, self.text)
 
 
+GUIDE_FONT_SCALE = float(os.environ.get("MTV_GUIDE_FONT_SCALE", "1.0"))   # guide text size (1.6 on a Steam Deck)
+GUIDE_COMPACT = os.environ.get("MTV_GUIDE_COMPACT") == "1"   # grid guide = time bar + title only (small screens)
 FS_GUIDE_SIDE = 170        # px kept free either side of the full-screen guide (more when the clock is on)
 DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
@@ -322,9 +335,8 @@ class ClockOverlay(QWidget):
     where the guides fill the top of every screen. Fades in and out with the screen's guide."""
     def __init__(self, master_app):
         super().__init__(master_app)
-        self.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput)
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
         self.text = ""
         self.opacity = 1.0
         self.hide()
@@ -339,9 +351,10 @@ class ClockOverlay(QWidget):
         h = d + 16
         self.font_px = int(d * 1.15)                         # same size as the catch-up numbers
         self.resize(int(self.font_px * 17), h)
-        tr = target.mapToGlobal(target.rect().topRight())
+        if self.parent() is not target:
+            self.setParent(target)                           # lives on the full-screen screen
         # right edge just left of the dot (dot: 6 px from the edge + 4 px padding), same line
-        self.move(tr.x() - 6 - 4 - d - 12 - self.width(), tr.y() + 8)
+        self.move(target.width() - 6 - 4 - d - 12 - self.width(), 8)
         if text != self.text or abs(opacity - self.opacity) > 0.01:
             self.text = text
             self.opacity = opacity
@@ -371,10 +384,9 @@ class ChannelPicker(QWidget):
     ROWS = 13
 
     def __init__(self, master_app):
-        super().__init__(master_app)
-        self.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput)
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        super().__init__(master_app)                     # a child of the main window, over every screen
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
         self.master_app = master_app
         self.overlay = None
         self.row = 0
@@ -385,8 +397,7 @@ class ChannelPicker(QWidget):
         self.row = max(0, overlay.channel_dropdown.currentIndex())
         m = self.master_app
         self.resize(min(900, m.width() - 80), 60 + self.ROWS * 46)
-        g = m.mapToGlobal(QPoint(0, 0))
-        self.move(g.x() + (m.width() - self.width()) // 2, g.y() + (m.height() - self.height()) // 2)
+        self.move((m.width() - self.width()) // 2, (m.height() - self.height()) // 2)
         self.show()
         self.raise_()
         self.update()
@@ -473,15 +484,13 @@ class PadHighlight(QWidget):
 
 class OverlayControls(QWidget):
     def __init__(self, master_app, target_widget, player, index):
-        super().__init__(master_app)
+        super().__init__(target_widget)
         self.master_app = master_app
         self.target_widget = target_widget
         self.player = player
         self.index = index
         
-        self.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint)
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        make_child_overlay(self, target_widget, mouse=True)
         
         layout = QHBoxLayout(self)
         layout.setContentsMargins(10, 0, 10, 0)
@@ -582,7 +591,10 @@ class OverlayControls(QWidget):
         if os.environ.get("MTV_TV_MODE") == "1":
             self.scr_btn.setVisible(False)       # TV: no use for a screenshot button
         
-        self.anim = QPropertyAnimation(self, b"windowOpacity")
+        # A child widget has no window opacity: fade with an opacity effect (windowOpacity() reads it)
+        self.opacity_effect = QGraphicsOpacityEffect(self)
+        self.setGraphicsEffect(self.opacity_effect)
+        self.anim = QPropertyAnimation(self.opacity_effect, b"opacity")
         self.anim.setDuration(250)
         self.anim.finished.connect(self._on_anim_finished)
         self.setWindowOpacity(0.0)
@@ -601,7 +613,7 @@ class OverlayControls(QWidget):
         self._sub_attempts = 0
 
     def detach_player(self):
-        # Called before the VLC player is released so no pending timer touches it
+        # Called before the player is released so no pending timer touches it
         self.init_sub_timer.stop()
         self.hide_timer.stop()
         self.player = None
@@ -636,7 +648,7 @@ class OverlayControls(QWidget):
         self.mute_btn.setText(f"{'🔇' if muted else '🔊'} [{'OFF' if muted else 'ON'}]")
 
     def reapply_mute(self):
-        # VLC can ignore a mute set before the stream has started, so apply the
+        # A mute set before the stream has started can be lost, so apply the
         # chosen state again every time this player starts playing
         if self.player is not None and hasattr(self, 'desired_mute'):
             self.player.audio_set_mute(self.desired_mute)
@@ -749,6 +761,12 @@ class OverlayControls(QWidget):
         except Exception as e:
             print(f"Error picking random channel: {e}")
 
+    def windowOpacity(self):
+        return self.opacity_effect.opacity()
+
+    def setWindowOpacity(self, v):
+        self.opacity_effect.setOpacity(v)
+
     def update_position(self):
         if not self.target_widget.isVisible() or self.target_widget.width() == 0:
             return
@@ -762,11 +780,7 @@ class OverlayControls(QWidget):
         self.adjustSize()
         if self.width() > rect.width():
             self.resize(rect.width(), self.height())
-        top_left = self.target_widget.mapToGlobal(QPoint(0, 0))
-        
-        x = top_left.x() + (rect.width() - self.width()) // 2
-        y = top_left.y() + rect.height() - self.height()
-        self.move(x, y)
+        self.move((rect.width() - self.width()) // 2, rect.height() - self.height())
 
     def fade_in(self):
         self.hide_timer.stop()
@@ -952,14 +966,12 @@ class SmoothProgressBar(QWidget):
 
 class EPGOverlay(QWidget):
     def __init__(self, master_app, target_widget, channel_name):
-        super().__init__(master_app)
+        super().__init__(target_widget)
         self.master_app = master_app
         self.target_widget = target_widget
         self.channel_name = channel_name
         
-        self.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus)
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        make_child_overlay(self, target_widget)
         
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(0, 0, 0, 0)
@@ -1017,44 +1029,44 @@ class EPGOverlay(QWidget):
         return self.opacity_effect.opacity()
         
     def update_fonts(self, is_single_fs):
-        self.now_label.setWordWrap(True)
-        self.next_label.setWordWrap(True)
+        """Width and text sizes for grid / full screen. MTV_GUIDE_FONT_SCALE enlarges the text and
+        MTV_GUIDE_COMPACT=1 leaves only the time bar and title in the grid (a Steam Deck: big enough to read without
+        covering the pictures; full screen still shows everything). Restyles only when something changed."""
+        s = GUIDE_FONT_SCALE
+        w = self.target_widget.width() if hasattr(self, 'target_widget') else 1920
         if is_single_fs:
             # Full screen: use the width, leaving room either side for the channel number in the top-left corner
-            w = self.target_widget.width() if hasattr(self, 'target_widget') else 1920
-            self.setFixedWidth(max(900, w - 2 * FS_GUIDE_SIDE))
-            self.now_label.setStyleSheet("font-weight: bold; font-size: 25px; color: white; border: none; padding: 0px; margin: 0px; background: transparent;")
-            self.desc_label.setStyleSheet("font-size: 19px; color: #dddddd; border: none; padding: 0px; margin: 0px; background: transparent;")
-            self.progress_bar.set_fullscreen(True)
-            self.next_label.setStyleSheet("font-size: 19px; color: #aaaaaa; border: none; padding: 0px; margin: 0px; background: transparent;")
+            width, sizes = max(900, w - 2 * FS_GUIDE_SIDE), (25, 19, 19)
         else:
-            self.setFixedWidth(600)
-            self.now_label.setStyleSheet("font-weight: bold; font-size: 15px; color: white; border: none; padding: 0px; margin: 0px; background: transparent;")
-            self.desc_label.setStyleSheet("font-size: 13px; color: #dddddd; border: none; padding: 0px; margin: 0px; background: transparent;")
-            self.progress_bar.set_fullscreen(False)
-            self.next_label.setStyleSheet("font-size: 13px; color: #aaaaaa; border: none; padding: 0px; margin: 0px; background: transparent;")
+            width, sizes = min(600, max(200, w - 8)), (15, 13, 13)    # never wider than its screen
+        key = (is_single_fs, width)
+        if key == getattr(self, '_font_key', None):
+            return False
+        self._font_key = key
+        self.now_label.setWordWrap(True)
+        self.next_label.setWordWrap(True)
+        self.setFixedWidth(width)
+        now_px, desc_px, next_px = (round(x * s) for x in sizes)
+        self.now_label.setStyleSheet(f"font-weight: bold; font-size: {now_px}px; color: white; border: none; padding: 0px; margin: 0px; background: transparent;")
+        self.desc_label.setStyleSheet(f"font-size: {desc_px}px; color: #dddddd; border: none; padding: 0px; margin: 0px; background: transparent;")
+        self.progress_bar.set_fullscreen(is_single_fs)
+        self.next_label.setStyleSheet(f"font-size: {next_px}px; color: #aaaaaa; border: none; padding: 0px; margin: 0px; background: transparent;")
+        compact = GUIDE_COMPACT and not is_single_fs
+        self.desc_label.setVisible(not compact)
+        self.next_label.setVisible(not compact)
+        self.now_label.setWordWrap(not compact)        # compact: one line, cut off with "..." by the label
+        return True
 
     def update_position(self):
         if not hasattr(self, 'target_widget') or not self.target_widget.isVisible() or self.target_widget.width() == 0:
             return
-            
         is_fs = getattr(self.master_app, 'single_fs_active', False)
-        fs_changed = not hasattr(self, 'last_is_fs') or self.last_is_fs != is_fs
-        self.last_is_fs = is_fs
-        
-        self.update_fonts(is_fs)
-            
         rect = self.target_widget.geometry()
-        top_left = self.target_widget.mapToGlobal(QPoint(0, 0))
-        
-        if fs_changed:
+        if self.update_fonts(is_fs):
             self.layout.invalidate()
             h = self.layout.heightForWidth(self.width()) if self.layout.hasHeightForWidth() else self.layout.sizeHint().height()
             self.setFixedHeight(h)
-            
-        x = top_left.x() + (rect.width() - self.width()) // 2
-        y = top_left.y()
-        self.move(x, y)
+        self.move((rect.width() - self.width()) // 2, 0)
         
     def hide_instantly(self):
         self.anim.stop()
@@ -1302,26 +1314,9 @@ class MultiPlayerApp(QMainWindow):
         self.warm_timer = QTimer(self)
         self.warm_timer.timeout.connect(self._expire_warm_pool)
 
-        # Video backend: mpv (libmpv drawn inside Qt, mpv_backend.py) everywhere; on Windows it needs
-        # libmpv-2.dll next to this file. MTV_BACKEND=vlc keeps the old VLC path as a fallback for now.
-        backend = os.environ.get("MTV_BACKEND", "mpv")
-        if backend != "mpv" and vlc is None:
-            sys.exit("MTV_BACKEND=vlc needs VLC and python-vlc installed (pip install python-vlc)")
-        if backend != "mpv" and sys.platform == 'win32':
-            # Force VLC to use Direct3D11, as older renderers (Direct3D9) often create a 1px border
-            self.instance = vlc.Instance('--quiet', '--network-caching=100', "--aout=directsound", "--vout=direct3d11", "--no-keyboard-events")
-        elif backend == "mpv":
-            # VLC 3's X-window output froze / went blocky under Xwayland / gamescope; mpv played 3x3 HD cleanly
-            # and adds live catch-up.
-            from mpv_backend import MpvInstance
-            self.instance = MpvInstance(cache_ms=int(os.environ.get("MTV_CACHE_MS", "1000")))
-        else:
-            # Linux with MTV_BACKEND=vlc: let VLC pick the outputs; decode on the GPU (VA-API) where it can
-            hw = os.environ.get("MTV_VLC_HW", "any")     # "none" = decode on the CPU
-            cache = os.environ.get("MTV_VLC_CACHE", "100")   # ms of network buffer
-            self.instance = vlc.Instance('--quiet', f'--network-caching={cache}', f"--avcodec-hw={hw}", "--no-keyboard-events", "--no-mouse-events",
-                                         *([f"--vout={os.environ['MTV_VLC_VOUT']}"] if os.environ.get("MTV_VLC_VOUT") else []),
-                                         *[x for x in os.environ.get("MTV_VLC_EXTRA", "").split(",") if x])
+        # Video: libmpv drawn inside Qt (mpv_backend.py). On Windows it needs libmpv-2.dll next to this file.
+        from mpv_backend import MpvInstance
+        self.instance = MpvInstance(cache_ms=int(os.environ.get("MTV_CACHE_MS", "1000")))
         self.setup_players(self.stream_groups[self.current_group_index])
         
         # Shortcuts
@@ -1368,17 +1363,6 @@ class MultiPlayerApp(QMainWindow):
         # Default main window size to 1080p instead of forcing borderless fullscreen
         self.resize(1920, 1080)
 
-        # Debounced overlay repositioning (replaces QTimer.singleShot storms on move/resize)
-        self._reposition_timer = QTimer(self)
-        self._reposition_timer.setSingleShot(True)
-        self._reposition_timer.setInterval(30)
-        self._reposition_timer.timeout.connect(self._reposition_all_overlays)
-
-        self._reposition_settle_timer = QTimer(self)
-        self._reposition_settle_timer.setSingleShot(True)
-        self._reposition_settle_timer.setInterval(250)
-        self._reposition_settle_timer.timeout.connect(self._reposition_all_overlays)
-
         # Hover checker (40ms = 25Hz, plenty responsive for hover fades)
         self.hover_timer = QTimer(self)
         self.hover_timer.setInterval(40)
@@ -1386,11 +1370,6 @@ class MultiPlayerApp(QMainWindow):
         self.hover_timer.start()
         
         self.installEventFilter(self)
-
-    def _schedule_reposition(self):
-        if hasattr(self, '_reposition_timer'):
-            self._reposition_timer.start()
-            self._reposition_settle_timer.start()
 
     def _sync_ui_tick(self):
         """Show each screen's catch-up (mpv backend) with a sync dot, like the TV apps."""
@@ -1405,19 +1384,23 @@ class MultiPlayerApp(QMainWindow):
             v = self.videos[i]
             live.add(id(v))
             b = self.sync_badges.get(id(v))
+            if b is not None and not shiboken6.isValid(b):
+                b = None                                   # deleted along with its old screen
             if b is None or b.target_widget is not v:
                 b = self.sync_badges[id(v)] = SyncBadge(self, v)
             b.update_state(getattr(pl, 'behind', 0.0) or 0.0, pl.speed, CATCHUP_TARGET_S, self.single_fs_active)
         for k in [k for k in self.sync_badges if k not in live]:
-            self.sync_badges.pop(k).deleteLater()
+            b = self.sync_badges.pop(k)
+            if shiboken6.isValid(b):
+                b.deleteLater()
         self._clock_tick()
 
     def _clock_tick(self):
         """Full-screen clock: on when one screen fills the window (full screen or a 1x1 group)."""
         if not getattr(self, 'show_clock', False):
             return
-        if not hasattr(self, 'clock'):
-            self.clock = ClockOverlay(self)
+        if not hasattr(self, 'clock') or not shiboken6.isValid(self.clock):
+            self.clock = ClockOverlay(self)                # (it lives on a screen, and goes if that screen does)
         idx = None
         if self.isVisible() and not self.isMinimized():
             if self.single_fs_active and 0 <= self.single_fs_index < len(self.videos):
@@ -1480,19 +1463,11 @@ class MultiPlayerApp(QMainWindow):
         self.pad_hl_timer.start()
 
     def _reposition_all_overlays(self):
+        """The screens' overlays are their children and follow them by themselves. Left to place here: the
+        controller frame (a child of the main window) and the floating control panel (a separate window)."""
         if not self.isVisible():
             return
         self.update_pad_highlight()
-        for b in getattr(self, 'sync_badges', {}).values():
-            b.update_position()
-        for o in self.overlays:
-            o.update_position()
-        for c in self.channel_overlays:
-            c.update_position()
-        for m in self.mute_overlays:
-            m.update_position()
-        for e in self.epg_overlays:
-            e.update_position()
         if hasattr(self, 'controls_window'):
             self.controls_window.position_bottom_center()
 
@@ -1586,11 +1561,12 @@ class MultiPlayerApp(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._schedule_reposition()
+        self._reposition_all_overlays()
 
     def moveEvent(self, event):
         super().moveEvent(event)
-        self._schedule_reposition()
+        if hasattr(self, 'controls_window'):
+            self.controls_window.position_bottom_center()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -1642,15 +1618,7 @@ class MultiPlayerApp(QMainWindow):
                 self.handle_arrow_cycle(direction)
                 return True
                 
-        if event.type() in (QEvent.Move, QEvent.Resize):
-            for overlay in self.overlays:
-                overlay.update_position()
-            for chan_overlay in getattr(self, 'channel_overlays', []):
-                chan_overlay.update_position()
-            for mute_overlay in getattr(self, 'mute_overlays', []):
-                mute_overlay.update_position()
-                
-        elif event.type() == QEvent.MouseButtonRelease:
+        if event.type() == QEvent.MouseButtonRelease:
             if obj in self.videos:
                 index = self.videos.index(obj)
                 
@@ -2050,14 +2018,6 @@ class MultiPlayerApp(QMainWindow):
                 if hasattr(pl, 'catchup_tick'):
                     print(f"stats {i+1}: frames={pl.frames_drawn} behind={pl.buffered() or -1:.2f}s pos={pl.mpv.time_pos or 0:.1f} dur={pl.mpv.demuxer_cache_duration or 0:.2f} "
                           f"speed={pl.speed:.2f} state={pl.get_state()}")
-                    continue
-                m = pl.get_media()
-                st = vlc.MediaStats() if (m and vlc) else None
-                if st and not m.get_stats(st):
-                    st = None
-                if st:
-                    print(f"stats {i+1}: decoded={st.decoded_video} shown={st.displayed_pictures} lost={st.lost_pictures} "
-                          f"corrupt={st.demux_corrupted} discont={st.demux_discontinuity} kbps={st.input_bitrate*8000:.0f} state={pl.get_state()} xwin={hex(pl.get_xwindow() or 0)}")
             return
         count = len(self.players)
         if count == 0:
@@ -2127,9 +2087,6 @@ class MultiPlayerApp(QMainWindow):
             for chan_overlay in getattr(self, 'channel_overlays', []):
                 chan_overlay.show_number()
                 
-            for epg in getattr(self, 'epg_overlays', []):
-                QTimer.singleShot(100, epg.update_position)
-                
             self.update_window_state()
         else:
             # Go single fullscreen
@@ -2154,7 +2111,6 @@ class MultiPlayerApp(QMainWindow):
                 self.epg_mode = 'hover'
                 
             if index < len(getattr(self, 'epg_overlays', [])):
-                QTimer.singleShot(100, self.epg_overlays[index].update_position)
                 self.epg_overlays[index].fade_in()
             
             if self.single_fs_index != -1 and self.single_fs_index != index:
@@ -2174,12 +2130,6 @@ class MultiPlayerApp(QMainWindow):
             
         self.setUpdatesEnabled(True)
         self._update_background_unload()
-        
-        for delay in (10, 50, 200, 500):
-            QTimer.singleShot(delay, lambda: [o.update_position() for o in self.overlays])
-            QTimer.singleShot(delay, lambda: [c.update_position() for c in getattr(self, 'channel_overlays', [])])
-            QTimer.singleShot(delay, lambda: [m.update_position() for m in getattr(self, 'mute_overlays', [])])
-            QTimer.singleShot(delay, lambda: [e.update_position() for e in getattr(self, 'epg_overlays', [])])
 
     def _update_background_unload(self):
         if self.single_fs_active:
@@ -2277,7 +2227,7 @@ class MultiPlayerApp(QMainWindow):
                 o.fade_in()
 
     def _release_players(self):
-        # Stop and free every VLC player in parallel so TVHeadend tuners and
+        # Stop and free every player in parallel so TVHeadend tuners and
         # the process exit quickly. Overlays are detached first on the UI thread.
         self.warm_timer.stop()
         players_to_release = list(self.players)
@@ -2311,13 +2261,10 @@ class MultiPlayerApp(QMainWindow):
 
     def closeEvent(self, event):
         # Stop timers and hide all top-level overlays before hiding the main
-        # window so nothing lingers on screen while VLC shuts down.
+        # window so nothing lingers on screen while the players shut down.
         self.hover_timer.stop()
         self.bg_unload_timer.stop()
         self.warm_timer.stop()
-        if hasattr(self, '_reposition_timer'):
-            self._reposition_timer.stop()
-            self._reposition_settle_timer.stop()
         if hasattr(self, 'load_timer'):
             self.load_timer.stop()
         for o in self.overlays:
@@ -2341,7 +2288,7 @@ class MultiPlayerApp(QMainWindow):
         try:
             self.instance.release()
         except Exception as e:
-            print(f"Error releasing VLC instance: {e}")
+            print(f"Error releasing the player instance: {e}")
         super().closeEvent(event)
 
     def load_channels_from_url(self):
@@ -2395,23 +2342,13 @@ class MultiPlayerApp(QMainWindow):
         player.set_media(media)
         media.release()  # player keeps its own reference
 
-        if getattr(self.instance, 'media_player_new', None) and type(self.instance).__name__ == 'MpvInstance':
-            from mpv_backend import MpvVideoWidget
-            video_widget = MpvVideoWidget(self)          # mpv draws into this (OpenGL), not an X window
-        else:
-            video_widget = QFrame(self)
-            video_widget.setFrameShape(QFrame.NoFrame)
+        from mpv_backend import MpvVideoWidget
+        video_widget = MpvVideoWidget(self)              # mpv draws into this (OpenGL)
         video_widget.setStyleSheet("background-color: black; border: none;")
-        # Add to the grid (which reparents it) BEFORE VLC gets its window handle
         self.grid_layout.addWidget(video_widget, i // self.grid_cols, i % self.grid_cols)
-        
-        # Important: set event filter on video frame too to catch resizes
+        # Clicks, double clicks, wheel and resizes on the video
         video_widget.installEventFilter(self)
-        self.set_vlc_video_widget(player, video_widget)
-        
-        # Disable VLC's native mouse handling so Qt can receive double clicks
-        player.video_set_mouse_input(False)
-        player.video_set_key_input(False)
+        video_widget.attach(player)
         
         overlay = OverlayControls(self, video_widget, player, i)
         
@@ -2604,12 +2541,6 @@ class MultiPlayerApp(QMainWindow):
             self._load_next_stream()
             self.load_timer.start()
 
-        for delay in (10, 50, 200, 500):
-            QTimer.singleShot(delay, lambda: [o.update_position() for o in self.overlays])
-            QTimer.singleShot(delay, lambda: [c.update_position() for c in self.channel_overlays])
-            QTimer.singleShot(delay, lambda: [m.update_position() for m in self.mute_overlays])
-            QTimer.singleShot(delay, lambda: [e.update_position() for e in self.epg_overlays])
-
         if hasattr(self, 'controls_window'):
             self.controls_window.raise_()
 
@@ -2638,17 +2569,6 @@ class MultiPlayerApp(QMainWindow):
             for o in getattr(self, 'epg_overlays', []):
                 if o.windowOpacity() == 0.0:
                     o.show_instantly()
-
-    def set_vlc_video_widget(self, player, widget):
-        if hasattr(widget, 'attach'):                  # mpv backend: the GL widget renders the player
-            widget.attach(player)
-            return
-        if sys.platform.startswith('linux'):
-            player.set_xwindow(widget.winId())
-        elif sys.platform == "win32":
-            player.set_hwnd(int(widget.winId()))
-        elif sys.platform == "darwin":
-            player.set_nsobject(int(widget.winId()))
 
     def showFullScreenOnMonitor(self, monitor_index):
         # Kept for reference, but we default to 1080p normal window now

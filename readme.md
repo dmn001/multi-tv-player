@@ -50,9 +50,7 @@ Install dependencies via:
 pip install -r requirements.txt
 ```
 
-Every screen is libmpv drawn inside Qt (OpenGL), which also works under Wayland / gamescope. The older VLC player
-is optional: install VLC and `pip install python-vlc`, then start with `MTV_BACKEND=vlc` (no live catch-up).
-
+Every screen is libmpv drawn inside Qt (OpenGL), which also works under Wayland / gamescope. 
 ---
 
 ## Keyboard Shortcuts
@@ -134,25 +132,39 @@ green for 2 s. Streams are analysed for 1 s instead of ffmpeg's 5 s before playi
 | Start | Mute / unmute all | Mute / unmute all |
 | View | The screen's bottom bar: left / right to pick, A to press (the channel box opens a channel list) | Same |
 
-**Steam (Gaming Mode):** add a launcher script as a non-Steam game. The player's overlays are separate windows,
-so in Gaming Mode run it inside a nested KWin, which composites them for gamescope:
+**Steam (Gaming Mode):** add a launcher script as a non-Steam game. The overlays are drawn inside the player's
+window, so gamescope shows it directly. Gamescope gives the app the screen's own resolution, so scale the UI to
+height / 1080: the same layout on a 4K TV (2x, sharper) or a Steam Deck (1280x800, 0.74):
 
 ```bash
-exec kwin_wayland --x11-display "$DISPLAY" --width 1920 --height 1080 --xwayland \
-     --no-lockscreen --no-global-shortcuts --exit-with-session ./inner.sh
+#!/bin/bash
+H=$(xdpyinfo -display "${DISPLAY:-:0}" | awk '/dimensions/{split($2,a,"x"); print a[2]; exit}')
+SCALE=$(awk -v h="${H:-1080}" 'BEGIN{printf "%.4f", h/1080}')
+cd ~/multi-tv-player
+exec env MTV_TV_MODE=1 QT_QPA_PLATFORM=xcb QT_XCB_GL_INTEGRATION=xcb_egl QT_SCALE_FACTOR="$SCALE" python multi_tv_player.py
 ```
 
-where `inner.sh` starts `MTV_TV_MODE=1 QT_QPA_PLATFORM=xcb python multi_tv_player.py`.
+On a small screen such as the Deck's, add `MTV_GUIDE_FONT_SCALE=1.6 MTV_GUIDE_COMPACT=1`: bigger guide text, and
+in the grid the guide shows just the time bar and title so it doesn't cover the pictures (full screen still
+shows the description and what's next).
+
+Tested on a Steam Machine (4K TV) and a Steam Deck, both with the packages in an Arch Linux Distrobox
+(`pacman -S python python-pip pyside6 mpv mesa python-evdev python-pillow python-requests python-yaml noto-fonts`,
+then `pip install mpv screeninfo`).
+
+`QT_XCB_GL_INTEGRATION=xcb_egl` lets mpv keep VA-API frames on the GPU (decoder `vaapi`, not `vaapi-copy`): on the
+Steam Machine a 3x3 grid uses about a third of the CPU.
 
 Settings (environment): `MTV_CATCHUP_TARGET` (0.3), `MTV_CATCHUP_JUMP` (0.8), `MTV_CATCHUP_MAX` (1.5),
-`MTV_CATCHUP=0` (off), `MTV_MPV_ANALYZE` (1.0 s), `MTV_MPV_HWDEC` (auto-safe), `MTV_PAD_HIGHLIGHT_MS` (6000).
+`MTV_CATCHUP=0` (off), `MTV_MPV_ANALYZE` (1.0 s), `MTV_MPV_HWDEC` (auto-safe), `MTV_PAD_HIGHLIGHT_MS` (6000),
+`MTV_CACHE_MS` (1000).
 
 ---
 
 ## Notes & Limitations
 
-- **mpv** (default): hardware decoding, live catch-up and sync dots; the game controller works on Linux.
-- **VLC** (optional, `MTV_BACKEND=vlc`): Windows uses `player.set_hwnd`, Direct3D11 video and DirectSound audio. No catch-up.
+- **mpv** (libmpv): hardware decoding, live catch-up and sync dots; the game controller works on Linux. The player
+  used VLC until December 2026.
 - Limited subtitle support, selects first available track.
 - Only supports M3U-style playlists served via HTTP.
 

@@ -1,12 +1,11 @@
-"""mpv video backend for the multi TV player (Linux / Steam Machine).
+"""mpv video for the multi TV player (Windows and Linux, including the Steam Machine).
 
-VLC 3 draws into X windows (set_xwindow), and under Xwayland / gamescope those frames don't reach the screen
-reliably (pictures freeze or go blocky). Here libmpv decodes (VA-API) and the frames are drawn by Qt itself in a
-QOpenGLWidget, so they always show. Tested: 3x3 HD at 25 fps on every tile (see mpv_grid_test.py).
+libmpv decodes (on the GPU where it can) and Qt draws the frames itself in a QOpenGLWidget, so the overlays can be
+ordinary child widgets on top of the video. (The player used VLC until 2026-12: VLC drew into its own native
+window, which covered everything, and froze under Xwayland / gamescope.)
 
-The classes answer to the small part of python-vlc's API that multi_tv_player.py uses, so the player code barely
-changes: Instance.media_new / media_player_new, MediaPlayer play / stop / set_media / mute / subtitle tracks /
-snapshot / "playing" event. Use it with MTV_BACKEND=mpv (default on Linux, see multi_tv_player.py).
+The classes keep the small, python-vlc-shaped API the player was written against: Instance.media_new /
+media_player_new, MediaPlayer play / stop / set_media / mute / subtitle tracks / snapshot / "playing" event.
 
 Note: libmpv needs LC_NUMERIC=C, and Qt changes the locale when QApplication starts, so the player resets it after.
 """
@@ -102,6 +101,9 @@ class MpvPlayer:
         self._state = 'Stopped'
         self.speed = 1.0
         self.last_retune = 0.0
+        self.last_progress = time.monotonic()   # when new video last arrived (stall watchdog)
+        self._last_cache_end = None
+        self.stall_fails = 0
         self.last_jump = 0.0
         self.jumps = 0
         self.first_pic = None        # time of the first picture after play(); cleared once in sync
@@ -135,12 +137,14 @@ class MpvPlayer:
     def catchup_tick(self):
         """Keep about CATCHUP_TARGET of video buffered ahead of the picture, like the TV apps: anything more is
         played off a little faster (audio keeps its pitch), and far behind means reconnect to jump to live."""
+        now = time.monotonic()
+        if self._watchdog(now):
+            return
         if self._state != 'Playing':
             return
         buffered = self.buffered()
         if buffered is None:
             return
-        now = time.monotonic()
         if buffered > CATCHUP_RETUNE_S and now - self.last_retune > CATCHUP_RETUNE_COOLDOWN_S:
             self.last_retune = now
             print(f"catch-up: {buffered:.1f}s behind -> reconnect ({self.media.url.split('/')[-1] if self.media else ''})")
@@ -172,6 +176,32 @@ class MpvPlayer:
         if abs(speed - self.speed) >= 0.02 or (speed == 1.0) != (self.speed == 1.0):
             self._set_speed(speed)
         self.behind = buffered
+
+    def _watchdog(self, now):
+        """A stream that stops delivering (Tvheadend dropped it, overloaded, network blip) is reconnected: no
+        new video for STALL_S, or mpv ended it. Waits longer between tries while it keeps failing."""
+        if not self._want_play or self.media is None or self.widget is None or self.widget.ctx is None:
+            return False
+        try:
+            end = self.mpv.demuxer_cache_time
+        except Exception:
+            end = None
+        if end is not None and end != self._last_cache_end:
+            self._last_cache_end = end
+            self.last_progress = now
+            if self._state == 'Playing':
+                self.stall_fails = 0
+            return False
+        wait = min(STALL_MAX_WAIT_S, STALL_S * (2 ** self.stall_fails))
+        if (self._state == 'Ended' or now - self.last_progress > STALL_S) and now - self.last_progress > wait:
+            self.stall_fails += 1
+            name = self.media.url.split('/')[-1].split('?')[0]
+            print(f"stall: {name} no new video for {now - self.last_progress:.0f}s -> reconnect (try {self.stall_fails})")
+            self._set_speed(1.0)
+            self.play()
+            self.last_progress = now
+            return True
+        return False
 
     def buffered(self):
         """Seconds of stream read ahead of the picture. demuxer-cache-duration reads 0 on channels whose sparse
@@ -207,6 +237,8 @@ class MpvPlayer:
         self._state = 'Opening'
         self._await_first = True
         self.play_at = time.monotonic()
+        self.last_progress = self.play_at
+        self._last_cache_end = None
         self.first_pic = None
         self.mpv.mute = self._muted
         self.mpv.play(self.media.url)
@@ -232,9 +264,6 @@ class MpvPlayer:
 
     def get_state(self):
         return self._state
-
-    def get_xwindow(self):
-        return 0
 
     # --- sound ----------------------------------------------------------------------------------------------
     def audio_get_mute(self):
@@ -280,12 +309,6 @@ class MpvPlayer:
         except Exception:
             return -1
 
-    def video_set_mouse_input(self, _on):
-        pass
-
-    def video_set_key_input(self, _on):
-        pass
-
 
 # Live catch-up (same idea as the Android TV apps): hold ~0.3 s of buffer, drain any more by playing faster.
 CATCHUP_TARGET_S = float(os.environ.get('MTV_CATCHUP_TARGET', '0.3'))
@@ -299,6 +322,8 @@ CATCHUP_JUMP_COOLDOWN_S = float(os.environ.get('MTV_CATCHUP_JUMP_COOLDOWN', '5.0
 CATCHUP_JUMP_TO_S = float(os.environ.get('MTV_CATCHUP_JUMP_TO', str(CATCHUP_TARGET_S)))  # land this far behind
 CATCHUP_RETUNE_S = 10.0                       # further behind: reconnect (a connect burst of ~5 s is drained instead)
 CATCHUP_RETUNE_COOLDOWN_S = 20.0
+STALL_S = float(os.environ.get('MTV_STALL_S', '8'))   # no new video this long: reconnect
+STALL_MAX_WAIT_S = 60.0                               # retry gap doubles while it keeps failing, up to this
 
 
 class MpvInstance:
@@ -330,6 +355,22 @@ class MpvInstance:
 
     def release(self):
         pass
+
+
+def _native_display():
+    """Qt's X11 / Wayland display for mpv's renderer. With it (and EGL: QT_XCB_GL_INTEGRATION=xcb_egl on X11)
+    VA-API frames stay on the GPU ("vaapi") instead of being copied back to the CPU and up again ("vaapi-copy")."""
+    try:
+        from PySide6.QtGui import QGuiApplication
+        ni = QGuiApplication.instance().nativeInterface()
+        name = type(ni).__name__
+        if name == 'QX11Application' and ni.display():
+            return {'x11_display': ni.display()}
+        if name == 'QWaylandApplication' and ni.display():
+            return {'wl_display': ni.display()}
+    except Exception:
+        pass
+    return {}
 
 
 class MpvVideoWidget(QOpenGLWidget):
@@ -369,7 +410,7 @@ class MpvVideoWidget(QOpenGLWidget):
         if self.player is None:
             return
         self.ctx = mpv.MpvRenderContext(self.player.mpv, 'opengl',
-                                        opengl_init_params={'get_proc_address': _PROC_FN})
+                                        opengl_init_params={'get_proc_address': _PROC_FN}, **_native_display())
         self.ctx.update_cb = self.frame_ready.emit         # from mpv's thread; queued to the GUI thread
         if self.player._want_play:
             self.player.play()
