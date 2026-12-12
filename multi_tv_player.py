@@ -281,7 +281,8 @@ class SyncBadge(QWidget):
             return
         scale = max(1.0, t.height() / 360.0)
         self.d = int(14 * min(scale, 1.6))
-        self.resize(int(300 * min(scale, 1.6)), self.d + 16)
+        self.line_h = self.d + 16
+        self.resize(int(300 * min(scale, 1.6)), self.line_h * (2 if self.text else 1))
         top_right = t.mapToGlobal(t.rect().topRight())
         self.move(top_right.x() - self.width() - 6, top_right.y() + 8)
         if not self.isVisible():
@@ -294,7 +295,7 @@ class SyncBadge(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         d = self.d
         x = self.width() - d - 4
-        y = (self.height() - d) // 2
+        y = (self.line_h - d) // 2
         p.setPen(QColor(0, 0, 0, 160))
         p.setBrush(self.color)
         p.drawEllipse(x, y, d, d)
@@ -303,11 +304,65 @@ class SyncBadge(QWidget):
             f.setBold(True)
             f.setPixelSize(int(d * 1.15))
             p.setFont(f)
-            r = self.rect().adjusted(0, 0, -(d + 14), 0)
+            # below the dot, like Tapo TV: the full-screen clock sits on the dot's line
+            r = QRect(0, self.line_h, self.width() - 4, self.line_h)
             p.setPen(QColor(0, 0, 0, 200))
             p.drawText(r.translated(1, 1), Qt.AlignRight | Qt.AlignVCenter, self.text)
             p.setPen(self.YELLOW)
             p.drawText(r, Qt.AlignRight | Qt.AlignVCenter, self.text)
+
+
+FS_GUIDE_SIDE = 170        # px kept free either side of the full-screen guide (more when the clock is on)
+DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+
+class ClockOverlay(QWidget):
+    """Full-screen clock ("Saturday 2026-12-12 02:34:58", as in the TV apps) in the top-right corner, on the sync dot's line, from network time
+    (true_time.py: Google NTP), so it is right even if this machine's clock is not. Not shown in the grid,
+    where the guides fill the top of every screen. Fades in and out with the screen's guide."""
+    def __init__(self, master_app):
+        super().__init__(master_app)
+        self.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.text = ""
+        self.opacity = 1.0
+        self.hide()
+
+    def show_on(self, target, opacity=1.0):
+        import true_time
+        true_time.sync_if_stale()
+        lt = time.localtime(true_time.now())
+        text = DAYS[lt.tm_wday] + time.strftime(" %Y-%m-%d %H:%M:%S", lt)
+        scale = min(max(1.0, target.height() / 360.0), 1.6)
+        d = int(14 * scale)                                  # the sync dot's size (SyncBadge)
+        h = d + 16
+        self.font_px = int(d * 1.15)                         # same size as the catch-up numbers
+        self.resize(int(self.font_px * 17), h)
+        tr = target.mapToGlobal(target.rect().topRight())
+        # right edge just left of the dot (dot: 6 px from the edge + 4 px padding), same line
+        self.move(tr.x() - 6 - 4 - d - 12 - self.width(), tr.y() + 8)
+        if text != self.text or abs(opacity - self.opacity) > 0.01:
+            self.text = text
+            self.opacity = opacity
+            self.update()
+        if not self.isVisible():
+            self.show()
+        self.raise_()
+
+    def paintEvent(self, event):
+        from PySide6.QtGui import QPainter, QFont
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setOpacity(self.opacity)
+        f = QFont()
+        f.setBold(True)
+        f.setPixelSize(self.font_px)
+        p.setFont(f)
+        p.setPen(QColor(0, 0, 0, 200))
+        p.drawText(self.rect().translated(2, 2), Qt.AlignRight | Qt.AlignVCenter, self.text)
+        p.setPen(QColor(255, 255, 255, 235))
+        p.drawText(self.rect(), Qt.AlignRight | Qt.AlignVCenter, self.text)
 
 
 class ChannelPicker(QWidget):
@@ -967,7 +1022,7 @@ class EPGOverlay(QWidget):
         if is_single_fs:
             # Full screen: use the width, leaving room either side for the channel number in the top-left corner
             w = self.target_widget.width() if hasattr(self, 'target_widget') else 1920
-            self.setFixedWidth(max(900, w - 2 * 170))
+            self.setFixedWidth(max(900, w - 2 * FS_GUIDE_SIDE))
             self.now_label.setStyleSheet("font-weight: bold; font-size: 25px; color: white; border: none; padding: 0px; margin: 0px; background: transparent;")
             self.desc_label.setStyleSheet("font-size: 19px; color: #dddddd; border: none; padding: 0px; margin: 0px; background: transparent;")
             self.progress_bar.set_fullscreen(True)
@@ -1230,6 +1285,11 @@ class MultiPlayerApp(QMainWindow):
         # Background unloading: after watching one channel full screen for a while,
         # stop the hidden players so they stop using bandwidth / TVHeadend tuners.
         # Set background_unload_minutes in the config to change the delay (0 = never).
+        # Full-screen clock: on by default in TV mode; config show_clock: true/false overrides
+        self.show_clock = bool(self.config.get('show_clock', os.environ.get("MTV_TV_MODE") == "1"))
+        global FS_GUIDE_SIDE
+        if self.show_clock:
+            FS_GUIDE_SIDE = 470    # room for the date and time beside the full-screen guide
         self.bg_unload_delay_ms = int(float(self.config.get('background_unload_minutes', 5)) * 60 * 1000)
         self.bg_unloaded = set()
         self.bg_unload_timer = QTimer(self)
@@ -1350,6 +1410,31 @@ class MultiPlayerApp(QMainWindow):
             b.update_state(getattr(pl, 'behind', 0.0) or 0.0, pl.speed, CATCHUP_TARGET_S, self.single_fs_active)
         for k in [k for k in self.sync_badges if k not in live]:
             self.sync_badges.pop(k).deleteLater()
+        self._clock_tick()
+
+    def _clock_tick(self):
+        """Full-screen clock: on when one screen fills the window (full screen or a 1x1 group)."""
+        if not getattr(self, 'show_clock', False):
+            return
+        if not hasattr(self, 'clock'):
+            self.clock = ClockOverlay(self)
+        idx = None
+        if self.isVisible() and not self.isMinimized():
+            if self.single_fs_active and 0 <= self.single_fs_index < len(self.videos):
+                idx = self.single_fs_index
+            elif len(self.videos) == 1:
+                idx = 0
+        # Shown and faded together with that screen's guide (glance at the time while checking what's on)
+        guide = self.epg_overlays[idx] if idx is not None and idx < len(self.epg_overlays) else None
+        opacity = guide.windowOpacity() if guide is not None and guide.isVisible() else 0.0
+        if guide is not None and not getattr(guide, '_clock_linked', False):
+            guide._clock_linked = True                     # follow its fade smoothly, not just every 250 ms
+            guide.anim.valueChanged.connect(lambda _v: self._clock_tick())
+        target = self.videos[idx] if idx is not None else None
+        if target is not None and target.isVisible() and opacity > 0.01:
+            self.clock.show_on(target, opacity)
+        else:
+            self.clock.hide()
 
     def pad_flash_guide(self):
         """Guide off: show the selected screen's guide for a few seconds, like hovering on the PC."""
