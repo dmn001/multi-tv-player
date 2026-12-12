@@ -82,7 +82,7 @@ class MpvPlayer:
     """Stands in for vlc.MediaPlayer."""
     def __init__(self, cache_ms=1000, hwdec=None):
         self.mpv = mpv.MPV(vo='libmpv', hwdec=hwdec or os.environ.get('MTV_MPV_HWDEC', 'auto-safe'),
-                           cache='yes', demuxer_readahead_secs=30,
+                           cache='yes', demuxer_readahead_secs=30, force_seekable=True,
                            keep_open='no', idle='yes', input_default_bindings=False, osc=False,
                            sub_auto='no', ytdl=False, terminal=False)
         self.media = None
@@ -94,6 +94,8 @@ class MpvPlayer:
         self._state = 'Stopped'
         self.speed = 1.0
         self.last_retune = 0.0
+        self.last_jump = 0.0
+        self.jumps = 0
         self.mpv.register_event_callback(self._on_event)
 
     # --- events ---------------------------------------------------------------------------------------------
@@ -128,6 +130,19 @@ class MpvPlayer:
             self._set_speed(1.0)
             self.play()
             return
+        if buffered > CATCHUP_JUMP_S and now - self.last_jump > CATCHUP_JUMP_COOLDOWN_S:
+            # Far behind (e.g. Tvheadend's ~5 s burst on connect): the newer video is already in mpv's buffer,
+            # so skip straight to it instead of playing it all off at 1.5x. No reconnect needed.
+            try:
+                end = self.mpv.demuxer_cache_time
+                if end is not None:
+                    self.last_jump = now
+                    self.jumps += 1
+                    self.mpv.seek(end - CATCHUP_TARGET_S, 'absolute')
+                    print(f"catch-up: {buffered:.1f}s behind -> jump to live")
+                    return
+            except Exception as e:
+                print(f"catch-up: jump failed ({e})")
         catching = self.speed > 1.001
         if buffered > CATCHUP_START_S or (catching and buffered > CATCHUP_DONE_S):
             speed = min(CATCHUP_MAX_SPEED, max(CATCHUP_MIN_SPEED, 1.0 + CATCHUP_GAIN * (buffered - CATCHUP_TARGET_S)))
@@ -255,6 +270,8 @@ CATCHUP_DONE_S = CATCHUP_TARGET_S + 0.05      # ...and stop once back within 50 
 CATCHUP_GAIN = 1.0                            # +100 % speed per second over the target
 CATCHUP_MIN_SPEED = 1.10                      # no slow crawl onto the target
 CATCHUP_MAX_SPEED = 1.50                      # with sound: still listenable (pitch kept)
+CATCHUP_JUMP_S = float(os.environ.get('MTV_CATCHUP_JUMP', '2.0'))   # further behind: skip ahead in the buffer
+CATCHUP_JUMP_COOLDOWN_S = 5.0
 CATCHUP_RETUNE_S = 10.0                       # further behind: reconnect (a connect burst of ~5 s is drained instead)
 CATCHUP_RETUNE_COOLDOWN_S = 20.0
 
