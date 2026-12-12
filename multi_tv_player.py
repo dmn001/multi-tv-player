@@ -95,7 +95,7 @@ class ChannelOverlay(QWidget):
         self.clip_widget = QWidget(self)
         self.clip_widget.setAttribute(Qt.WA_TranslucentBackground, True)
         self.clip_widget.setStyleSheet("background-color: transparent;")
-        self.clip_widget.setGeometry(20, 20, 180, 100)
+        self.clip_widget.setGeometry(14, 4, 180, 100)
         
         self.label = OutlinedLabel(initial_text, self.clip_widget)
         self.label.setGeometry(0, 0, 180, 100)
@@ -140,7 +140,7 @@ class ChannelOverlay(QWidget):
     def update_position(self):
         if not self.target_widget.isVisible() or self.target_widget.width() == 0:
             return
-        top_left = self.target_widget.mapToGlobal(QPoint(50, 0))
+        top_left = self.target_widget.mapToGlobal(QPoint(0, 0))   # number in the tile's top-left corner
         self.move(top_left)
 
     def show_number(self):
@@ -155,7 +155,7 @@ class ChannelOverlay(QWidget):
             return
             
         self.anim_group.stop()
-        self.clip_widget.setGeometry(20, 20, 180, 100)
+        self.clip_widget.setGeometry(14, 4, 180, 100)
         self.label.setGeometry(0, 0, 180, 100)
         self.setWindowOpacity(1.0)
         self.update_position()
@@ -425,6 +425,8 @@ class OverlayControls(QWidget):
         layout.addWidget(self.channel_dropdown)
         layout.addWidget(self.prev_btn)
         layout.addWidget(self.next_btn)
+        if os.environ.get("MTV_TV_MODE") == "1":
+            self.scr_btn.setVisible(False)       # TV: no use for a screenshot button
         
         self.anim = QPropertyAnimation(self, b"windowOpacity")
         self.anim.setDuration(250)
@@ -1157,7 +1159,8 @@ class MultiPlayerApp(QMainWindow):
 
         # Game controller (Linux / Steam Machine; see gamepad.py). D-pad picks a screen (its sound on),
         # A = full screen / back, B = back, D-pad in full screen = surf, X = subtitles, Y = guide,
-        # LB / RB = channel group, Start = mute all / unmute. Hold B (1.5 s) = quit (or Steam button -> Exit game).
+        # LB / RB = channel group, Start = mute all / unmute, View = the screen's bottom bar (left/right + A).
+        # Hold B (1.5 s) = quit (or Steam button -> Exit game).
         self.sync_badges = {}
         self.sync_timer = QTimer(self)
         self.sync_timer.setInterval(250)
@@ -1277,6 +1280,8 @@ class MultiPlayerApp(QMainWindow):
         if getattr(self, 'epg_mode', 'locked') == 'hover':
             all_overlays.extend(getattr(self, 'epg_overlays', []))
         for overlay in all_overlays:
+            if overlay is getattr(self, 'pad_bar', None):
+                continue                       # opened with the controller: it closes itself
             target = overlay.target_widget
             if not target.isVisible():
                 continue
@@ -1657,11 +1662,75 @@ class MultiPlayerApp(QMainWindow):
 
     def on_gamepad(self, name):
         self._on_gamepad(name)
-        if name not in ("stats", "x", "y", "start", "quit"):
+        if name not in ("stats", "x", "y", "start", "quit", "back") and getattr(self, "pad_bar", None) is None:
             # after the layout settles (full screen <-> grid), frame the selected tile
             QTimer.singleShot(60, lambda: self.update_pad_highlight(show=True))
 
+    PAD_FOCUS_STYLE = "QPushButton { border: 3px solid #2A9BF0; background-color: rgba(42, 155, 240, 120); }"
+
+    def _pad_bar_buttons(self):
+        o = self.pad_bar
+        return [b for b in (o.mute_btn, o.sub_btn, o.fs_btn, o.rand_btn, o.prev_btn, o.next_btn) if b.isVisible()]
+
+    def _pad_bar_paint(self):
+        btns = self._pad_bar_buttons()
+        if not btns:
+            return
+        self.pad_bar_focus %= len(btns)
+        for i, b in enumerate(btns):
+            base = getattr(b, '_base_style', None)
+            if base is None:
+                base = b._base_style = b.styleSheet()
+            b.setStyleSheet(base + (self.PAD_FOCUS_STYLE if i == self.pad_bar_focus else ""))
+
+    def open_pad_bar(self):
+        """View button: show the selected screen's bottom bar; D-pad left/right picks a button, A presses it,
+        B / View closes it (it also closes itself after 10 s untouched)."""
+        idx = self.single_fs_index if self.single_fs_active else min(self.pad_sel, len(self.overlays) - 1)
+        if idx < 0 or idx >= len(self.overlays):
+            return
+        self.pad_bar = self.overlays[idx]
+        self.pad_bar_focus = 0
+        self.pad_bar.fade_in()
+        self.pad_bar.hide_timer.stop()
+        self._pad_bar_paint()
+        if not hasattr(self, 'pad_bar_timer'):
+            self.pad_bar_timer = QTimer(self)
+            self.pad_bar_timer.setSingleShot(True)
+            self.pad_bar_timer.setInterval(10000)
+            self.pad_bar_timer.timeout.connect(self.close_pad_bar)
+        self.pad_bar_timer.start()
+
+    def close_pad_bar(self):
+        o = getattr(self, 'pad_bar', None)
+        if o is None:
+            return
+        self.pad_bar = None
+        for b in (o.mute_btn, o.sub_btn, o.fs_btn, o.rand_btn, o.prev_btn, o.next_btn):
+            if getattr(b, '_base_style', None) is not None:
+                b.setStyleSheet(b._base_style)
+        o.fade_out()
+
     def _on_gamepad(self, name):
+        if getattr(self, 'pad_bar', None) is not None and name not in ("stats", "quit"):
+            self.pad_bar_timer.start()
+            if name in ("left", "right"):
+                self.pad_bar_focus += -1 if name == "left" else 1
+                self._pad_bar_paint()
+            elif name == "a":
+                btns = self._pad_bar_buttons()
+                if btns:
+                    btns[self.pad_bar_focus % len(btns)].click()
+                if self.pad_bar is not None:
+                    QTimer.singleShot(100, lambda: (self.pad_bar and (self.pad_bar.fade_in(), self.pad_bar.update_position(), self._pad_bar_paint())))
+            else:
+                self.close_pad_bar()       # B / View closes; anything else closes and does its normal job
+                if name not in ("b", "back"):
+                    self._on_gamepad(name)
+            return
+        if name == "back":
+            self.open_pad_bar()
+            return
         if name == "quit":           # B held 1.5 s: back to Steam
             print("Gamepad: B held -> quit")
             self.close()
