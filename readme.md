@@ -139,8 +139,11 @@ window, so gamescope shows it directly. Gamescope gives the app the TV's resolut
 ```bash
 #!/bin/bash
 cd ~/multi-tv-player
-exec env MTV_TV_MODE=1 QT_QPA_PLATFORM=xcb QT_SCALE_FACTOR=2 python multi_tv_player.py
+exec env MTV_TV_MODE=1 QT_QPA_PLATFORM=xcb QT_XCB_GL_INTEGRATION=xcb_egl QT_SCALE_FACTOR=2 python multi_tv_player.py
 ```
+
+`QT_XCB_GL_INTEGRATION=xcb_egl` lets mpv keep VA-API frames on the GPU (decoder `vaapi`, not `vaapi-copy`): on the
+Steam Machine a 3x3 grid uses about a third of the CPU.
 
 Settings (environment): `MTV_CATCHUP_TARGET` (0.3), `MTV_CATCHUP_JUMP` (0.8), `MTV_CATCHUP_MAX` (1.5),
 `MTV_CATCHUP=0` (off), `MTV_MPV_ANALYZE` (1.0 s), `MTV_MPV_HWDEC` (auto-safe), `MTV_PAD_HIGHLIGHT_MS` (6000),
