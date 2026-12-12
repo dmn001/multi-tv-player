@@ -1014,7 +1014,15 @@ class MultiPlayerApp(QMainWindow):
         self.warm_timer.timeout.connect(self._expire_warm_pool)
 
         # Force VLC to use Direct3D11, as older renderers (Direct3D9) often create a 1px border
-        self.instance = vlc.Instance('--quiet', '--network-caching=100', "--aout=directsound", "--vout=direct3d11", "--no-keyboard-events")
+        if sys.platform == 'win32':
+            self.instance = vlc.Instance('--quiet', '--network-caching=100', "--aout=directsound", "--vout=direct3d11", "--no-keyboard-events")
+        else:
+            # Linux (Steam Machine): let VLC pick the outputs; decode on the GPU (VA-API) where it can
+            hw = os.environ.get("MTV_VLC_HW", "any")     # "none" = decode on the CPU
+            cache = os.environ.get("MTV_VLC_CACHE", "100")   # ms of network buffer
+            self.instance = vlc.Instance('--quiet', f'--network-caching={cache}', f"--avcodec-hw={hw}", "--no-keyboard-events", "--no-mouse-events",
+                                         *([f"--vout={os.environ['MTV_VLC_VOUT']}"] if os.environ.get("MTV_VLC_VOUT") else []),
+                                         *[x for x in os.environ.get("MTV_VLC_EXTRA", "").split(",") if x])
         self.setup_players(self.stream_groups[self.current_group_index])
         
         # Shortcuts
@@ -1035,6 +1043,17 @@ class MultiPlayerApp(QMainWindow):
         
         QShortcut(QKeySequence("Left"), self, lambda: self.handle_arrow_cycle(-1), context=Qt.ApplicationShortcut)
         QShortcut(QKeySequence("Right"), self, lambda: self.handle_arrow_cycle(1), context=Qt.ApplicationShortcut)
+
+        # Game controller (Linux / Steam Machine; see gamepad.py). D-pad picks a screen (its sound on),
+        # A = full screen / back, B = back, D-pad in full screen = surf, X = subtitles, Y = guide,
+        # LB / RB = channel group, Start = mute all / unmute. Quit with the Steam button -> Exit game.
+        self.pad_sel = 0
+        try:
+            from gamepad import start_gamepad
+            self._gamepad = start_gamepad(self.on_gamepad)
+        except Exception as e:
+            print(f"Gamepad: not available ({e})")
+            self._gamepad = None
             
         # Default main window size to 1080p instead of forcing borderless fullscreen
         self.resize(1920, 1080)
@@ -1473,6 +1492,61 @@ class MultiPlayerApp(QMainWindow):
                 self.app_fs_active = False
                 self.fs_grid_direction_up = True
                 self.update_window_state()
+
+    def on_gamepad(self, name):
+        if name == "stats":          # diagnostics (test pipe only)
+            for i, pl in enumerate(self.players):
+                m = pl.get_media()
+                st = vlc.MediaStats() if m else None
+                if st and not m.get_stats(st):
+                    st = None
+                if st:
+                    print(f"stats {i+1}: decoded={st.decoded_video} shown={st.displayed_pictures} lost={st.lost_pictures} "
+                          f"corrupt={st.demux_corrupted} discont={st.demux_discontinuity} kbps={st.input_bitrate*8000:.0f} state={pl.get_state()} xwin={hex(pl.get_xwindow() or 0)}")
+            return
+        count = len(self.players)
+        if count == 0:
+            return
+        if self.single_fs_active:
+            if name in ("up", "left"):
+                self.handle_arrow_cycle(-1)
+            elif name in ("down", "right"):
+                self.handle_arrow_cycle(1)
+            elif name in ("a", "b"):
+                self.pad_sel = self.single_fs_index
+                self.toggle_single_fullscreen(self.single_fs_index)
+            if self.single_fs_active:
+                self.pad_sel = self.single_fs_index
+        else:
+            n = max(1, int(round(math.sqrt(count))))
+            row, col = divmod(min(self.pad_sel, count - 1), n)
+            rows = (count + n - 1) // n
+            moved = True
+            if name == "left":
+                col = (col - 1) % n
+            elif name == "right":
+                col = (col + 1) % n
+            elif name == "up":
+                row = (row - 1) % rows
+            elif name == "down":
+                row = (row + 1) % rows
+            else:
+                moved = False
+            if moved:
+                self.pad_sel = min(row * n + col, count - 1)
+                self.mute_only(self.pad_sel)          # the selected screen is the one you hear
+            elif name == "a":
+                self.toggle_single_fullscreen(min(self.pad_sel, count - 1))
+        if name == "x":
+            self.handle_sub_toggle()
+        elif name == "y":
+            self.toggle_epg()
+        elif name in ("lb", "rb"):
+            groups = len(self.stream_groups)
+            self.switch_group((self.current_group_index + (1 if name == "rb" else -1)) % groups)
+            self.pad_sel = 0
+        elif name == "start":
+            self.handle_mute_toggle()
 
     def handle_escape(self):
         # Esc steps back one level: single channel -> grid, full-screen grid -> window
@@ -2407,9 +2481,14 @@ if __name__ == "__main__":
     QTimer.singleShot(100, main_app.showMaximized)
 
     all_groups_labels = list(config['stream_groups'].keys())
-    controls = ControlsWindow(main_app, all_groups_labels)
-    main_app.controls_window = controls
-    controls.show()
+    if os.environ.get("MTV_TV_MODE") == "1":
+        # TV / Steam Gaming Mode: always full screen, driven by the controller (no floating control panel)
+        main_app.app_fs_active = True
+        QTimer.singleShot(300, main_app.update_window_state)
+    else:
+        controls = ControlsWindow(main_app, all_groups_labels)
+        main_app.controls_window = controls
+        controls.show()
     
     # When the main window is closed, quit the application
     q_app.setQuitOnLastWindowClosed(True)
