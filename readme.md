@@ -1,8 +1,8 @@
 # multi-tv-player
 
-**New:** runs on Linux and SteamOS (Steam Deck / Steam Machine, in Gaming Mode) with a game controller, set up with one script. See [Linux and the Steam Machine](#linux-and-the-steam-machine).
+**New:** runs on Linux and SteamOS (Steam Deck / Steam Machine, in Gaming Mode) with a game controller, set up with one script. See [Linux, Steam Deck and Steam Machine](#linux-steam-deck-and-steam-machine).
 
-A multi-view player for **Tvheadend**: watch up to 9 live channels at once in a grid, with programme guides, subtitles and live catch-up. Runs on Windows and Linux, including a Steam Machine (SteamOS) with a game controller. Built with Python, PySide6 and mpv. Any M3U playlist served over HTTP also works.
+A multi-view player for **Tvheadend**: watch up to 9 live channels at once in a grid, with programme guides, subtitles and live catch-up. Runs on Windows and Linux, including a Steam Deck or Steam Machine (SteamOS) with a game controller. Built with Python, PySide6 and mpv. Any M3U playlist served over HTTP also works.
 
 ![Latest grid screenshot](2026-07-03_screenshot.png)
 
@@ -15,13 +15,14 @@ A multi-view player for **Tvheadend**: watch up to 9 live channels at once in a 
 * **Dynamic Grid Layout:** Play multiple streams simultaneously in customizable grid layouts (e.g., 2x2, 3x3) defined via your configuration file.
 * **Live Catch-up:** Every screen stays about 0.3 s behind live. A screen that falls behind plays slightly faster (or skips ahead within its buffer) until it's back, shown by a yellow, then green, dot in its corner.
 * **Full-screen Clock:** In full screen, the date and time ("Saturday 2026-12-12 02:34:58") appear top right and fade with the guide. The time comes from Google's time servers (NTP), so it is right even if the computer's clock is not. Turn it off with `show_clock: false` in the config.
-* **Live EPG Overlays:** Automatically fetches and displays live Electronic Program Guide (EPG) data (Program Name, Start/End Time, Channel Name) seamlessly at the bottom of each video feed.
+* **Live EPG Overlays:** Each screen shows its programme guide at the top: a progress bar with the start/end time and time left, the programme name, its description and what's next. `E` (or Y on a controller) hides it.
 * **Single-Fullscreen & Scroll Surfing:** Double-click any channel in the grid to isolate it in full-screen. While in full-screen, **use your mouse scroll wheel** to surf up and down through the channels. Double-click again to return to the grid.
 * **Muted on Launch:** All channels start muted; click one (or press its number) to hear it.
 * **Instant Click-to-Mute:** Single-click any video to instantly toggle its audio (and mute all other streams). A clear "VOL" or "MUTE" indicator will flash to confirm your action. 
 * **Interactive Hover Controls:** Move your mouse over any feed to reveal quick actions: Mute, Subtitles, Screenshot, and Fullscreen toggles.
 * **Numpad Quick-Switch:** Press keys `1`–`9` to instantly isolate the corresponding channel, expanding it to full screen and soloing its audio.
 * **Instant Group Switching:** Channels shared between groups keep playing and just move to their new spot (e.g. 3x3 → 2x2), and 1x1 takes over the first tile as-is. Channels a group drops keep playing hidden for a minute, so switching straight back is instant too.
+* **Auto-reconnect:** A screen whose stream stops (no new video for 8 seconds, e.g. Tvheadend dropped it) reconnects by itself, waiting longer between tries while it keeps failing.
 * **Background Unloading:** Watch one channel full screen for 5 minutes (1 minute on a Steam Deck) and the hidden channels are stopped to save bandwidth, tuners, CPU and battery. They resume automatically when shown again (set `background_unload_minutes` in the config; `0` disables it).
 * **Global Control Panel:** A floating companion window provides system-wide toggles (Mute All, Unmute All, Subs, Combined Screenshots) and lets you instantly switch between your predefined channel groups.
 
@@ -35,7 +36,7 @@ A multi-view player for **Tvheadend**: watch up to 9 live channels at once in a 
   - **Windows:** download `mpv-dev-x86_64-<date>.7z` from
     [shinchiro/mpv-winbuild-cmake releases](https://github.com/shinchiro/mpv-winbuild-cmake/releases) and put
     `libmpv-2.dll` from it next to `multi_tv_player.py`.
-  - **Linux:** the system package (e.g. `mpv-libs` / `libmpv2`). See [Linux and the Steam Machine](#linux-and-the-steam-machine).
+  - **Linux:** the system package (e.g. `mpv-libs` / `libmpv2`). See [Linux, Steam Deck and Steam Machine](#linux-steam-deck-and-steam-machine).
 - Python packages:
   - `mpv` (python-mpv)
   - `PySide6`
@@ -50,7 +51,8 @@ Install dependencies via:
 pip install -r requirements.txt
 ```
 
-Every screen is libmpv drawn inside Qt (OpenGL), which also works under Wayland / gamescope. 
+Every screen is libmpv drawn inside Qt (OpenGL), which also works under Wayland / gamescope.
+
 ---
 
 ## Keyboard Shortcuts
@@ -85,6 +87,7 @@ playlist_url: "http://192.168.1.73:9981/playlist" # Your M3U playlist URL
 epg_url: "http://192.168.1.73:9981/xmltv/channels" # Optional EPG URL
 
 show_clock: true   # Optional: date and time in full screen (default: on)
+background_unload_minutes: 5   # Optional: stop hidden channels after this long in full screen (0 = never)
 
 stream_groups: # Define groups of channel numbers for quick switching
   3x3: ['101', '102', '103', '104', '105', '204', '203', '107', '106']
@@ -104,10 +107,9 @@ This launches the full-screen video grid. The floating global control panel will
 
 ---
 
-## Linux and the Steam Machine
+## Linux, Steam Deck and Steam Machine
 
 Each tile is an OpenGL widget that mpv draws into, with hardware decoding (VA-API) where available.
-Tested on a Steam Machine (SteamOS, gamescope): a 3x3 grid of HD channels at full frame rate.
 
 Extra packages on Linux: `libmpv` (system package, e.g. `mpv-libs` / `libmpv2`), and `pip install mpv evdev`.
 
@@ -144,22 +146,23 @@ It's safe to run again (finished steps are skipped) and changes nothing outside 
 
 The shortcut runs `run_steamos.sh`, which starts the player in the container and scales the UI to the screen's
 height / 1080: the same layout on a 4K TV (2x, sharper) or a Steam Deck (1280x800, 0.74). On a screen under 1000 px
-high (the Deck handheld) it also uses 2x guide text, hides subtitles in big grids and stops hidden channels after 1 minute (battery). Its log is
-`~/.cache/multi-tv-player.log`.
+high (the Deck handheld) it also uses 2x guide text, hides subtitles in big grids and stops hidden channels after
+1 minute (battery). Its log is `~/.cache/multi-tv-player.log`.
 
 Guide options (environment): `MTV_GUIDE_FONT_SCALE` (guide text size), `MTV_GUIDE_COMPACT=1` (grid guide one line
 each for the title, description and what's next, cut off with "..."), `MTV_GUIDE_BG_ALPHA` (grid guide background,
 0 = clear with outlined text, default 180), `MTV_GRID_SUBS=0` (no subtitles in grids of more than 4; 1x1 still
 shows them). Y on the controller hides the guide.
 
-Tested on a Steam Machine (4K TV) and a Steam Deck.
+Tested on a Steam Machine (4K TV) and a Steam Deck: a 3x3 grid of HD channels at full frame rate.
 
 `QT_XCB_GL_INTEGRATION=xcb_egl` lets mpv keep VA-API frames on the GPU (decoder `vaapi`, not `vaapi-copy`): on the
 Steam Machine a 3x3 grid uses about a third of the CPU.
 
 Settings (environment): `MTV_CATCHUP_TARGET` (0.3), `MTV_CATCHUP_JUMP` (0.8), `MTV_CATCHUP_MAX` (1.5),
 `MTV_CATCHUP=0` (off), `MTV_MPV_ANALYZE` (1.0 s), `MTV_MPV_HWDEC` (auto-safe), `MTV_PAD_HIGHLIGHT_MS` (6000),
-`MTV_CACHE_MS` (1000).
+`MTV_CACHE_MS` (1000), `MTV_STALL_S` (8, reconnect after this long without new video), `MTV_BG_UNLOAD_MINUTES` (5,
+background unloading when the config doesn't set it).
 
 ---
 
