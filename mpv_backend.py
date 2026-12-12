@@ -14,6 +14,11 @@ import os
 import threading
 import time
 
+if os.name == 'nt':
+    # Windows: libmpv-2.dll sits next to this file (from the shinchiro mpv-dev builds)
+    _here = os.path.dirname(os.path.abspath(__file__))
+    os.add_dll_directory(_here)
+    os.environ['PATH'] = _here + os.pathsep + os.environ.get('PATH', '')
 import mpv
 from PySide6.QtCore import Signal, QTimer
 from PySide6.QtGui import QOpenGLContext
