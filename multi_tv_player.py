@@ -329,6 +329,7 @@ class SyncBadge(QWidget):
             p.drawText(r, Qt.AlignRight | Qt.AlignVCenter, self.text)
 
 
+GRID_DEINTERLACE = os.environ.get("MTV_GRID_DEINTERLACE", "1") != "0"   # 0: deinterlace only the 1x1 screen (battery)
 GRID_SUBS = os.environ.get("MTV_GRID_SUBS", "1") != "0"   # 0: subtitles hidden in grids of more than 4 (shown in 1x1)
 GUIDE_BG_ALPHA = int(os.environ.get("MTV_GUIDE_BG_ALPHA", "180"))   # grid guide background: 0 (clear, outlined text) - 255
 FS_GUIDE_BG_ALPHA = 180                                              # 1x1 keeps the dark box
@@ -1121,6 +1122,10 @@ class EPGOverlay(QWidget):
             self.layout.invalidate()
             h = self.layout.heightForWidth(self.width()) if self.layout.hasHeightForWidth() else self.layout.sizeHint().height()
             self.setFixedHeight(h)
+            # The opacity effect keeps a picture of the guide at its old size; after a grid <-> full-screen switch
+            # that stale picture showed for ~0.5 s (old text clipped behind the new). Turning it off and on drops it.
+            self.opacity_effect.setEnabled(False)
+            self.opacity_effect.setEnabled(True)
         self.move((rect.width() - self.width()) // 2, 0)
         
     def hide_instantly(self):
@@ -1170,8 +1175,8 @@ class EPGOverlay(QWidget):
         if not getattr(self.master_app, 'show_epg_overlays', True):
             return
             
+        self.update_position()          # size and place it first, so its first frame isn't at the old size
         self.show()
-        self.update_position()
         self.anim.stop()
         self.opacity_effect.setOpacity(1.0)
         self.raise_()
@@ -1185,8 +1190,8 @@ class EPGOverlay(QWidget):
         if self.isVisible() and (self.windowOpacity() >= 1.0 or is_fading_in):
             return
             
-        self.show()
         self.update_position()
+        self.show()
         self.raise_()
         
         if self.windowOpacity() < 1.0 and not is_fading_in:
@@ -1428,17 +1433,21 @@ class MultiPlayerApp(QMainWindow):
 
     def _apply_grid_subs(self):
         """MTV_GRID_SUBS=0: subtitles hidden on every screen while a grid of more than 4 is showing; the 1x1
-        screen shows them (the SUB on/off choice is kept)."""
-        if GRID_SUBS:
+        screen shows them (the SUB on/off choice is kept). MTV_GRID_DEINTERLACE=0: only the 1x1 screen is
+        deinterlaced."""
+        if GRID_SUBS and GRID_DEINTERLACE:
             return
         hide_grid = not self.single_fs_active and len(self.videos) > 4
         key = (hide_grid, self.single_fs_index if self.single_fs_active else None, len(self.players))
         if key == getattr(self, '_grid_subs_key', None):
             return
         self._grid_subs_key = key
-        for pl in self.players:
-            if hasattr(pl, 'set_sub_hidden'):
+        for i, pl in enumerate(self.players):
+            if not GRID_SUBS and hasattr(pl, 'set_sub_hidden'):
                 pl.set_sub_hidden(hide_grid)
+            if not GRID_DEINTERLACE and hasattr(pl, 'set_deinterlace'):
+                # small grid tiles hide the combing; 50 fps deinterlacing nearly doubled the Deck's CPU
+                pl.set_deinterlace(self.single_fs_active and i == self.single_fs_index)
 
     def _sync_ui_tick(self):
         """Show each screen's catch-up (mpv backend) with a sync dot, like the TV apps."""

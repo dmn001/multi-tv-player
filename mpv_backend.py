@@ -87,6 +87,9 @@ class MpvPlayer:
     def __init__(self, cache_ms=1000, hwdec=None):
         self.mpv = mpv.MPV(vo='libmpv', hwdec=hwdec or os.environ.get('MTV_MPV_HWDEC', 'auto-safe'),
                            cache='yes', demuxer_readahead_secs=30, force_seekable=True,
+                           # Freeview HD is mostly 1080i: deinterlace streams flagged interlaced (on the GPU with
+                           # hardware decoding, 50 fps out); progressive ones are left alone.
+                           deinterlace=os.environ.get('MTV_MPV_DEINTERLACE', 'auto'),
                            # ffmpeg reads 5 s of a stream to analyse it before playing, which left every screen
                            # 5 s behind live at the start. 1 s still finds the video, audio and DVB subtitles.
                            demuxer_lavf_analyzeduration=float(os.environ.get('MTV_MPV_ANALYZE', '1.0')),
@@ -171,7 +174,12 @@ class MpvPlayer:
             speed = 1.0
             if self.first_pic is not None and buffered <= CATCHUP_DONE_S:
                 name = self.media.url.split('/')[-1].split('?')[0] if self.media else ''
-                print(f"catch-up: {name} in sync {now - self.first_pic:.1f}s after its first picture ({self.jumps} jumps)")
+                try:
+                    fps = self.mpv.estimated_vf_fps
+                    vid = f", {fps:.0f} fps" if fps else ""
+                except Exception:
+                    vid = ""
+                print(f"catch-up: {name} in sync {now - self.first_pic:.1f}s after its first picture ({self.jumps} jumps{vid})")
                 self.first_pic = None
         if abs(speed - self.speed) >= 0.02 or (speed == 1.0) != (self.speed == 1.0):
             self._set_speed(speed)
@@ -296,6 +304,12 @@ class MpvPlayer:
             return int(sid['id']) if sid else -1
         except Exception:
             return -1
+
+    def set_deinterlace(self, on):
+        try:
+            self.mpv.deinterlace = os.environ.get('MTV_MPV_DEINTERLACE', 'auto') if on else 'no'
+        except Exception:
+            pass
 
     def set_sub_hidden(self, hidden):
         """Hide / show the subtitles without changing the chosen track (a grid too small to read them)."""
