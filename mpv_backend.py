@@ -96,6 +96,8 @@ class MpvPlayer:
         self.last_retune = 0.0
         self.last_jump = 0.0
         self.jumps = 0
+        self.first_pic = None        # time of the first picture after play(); cleared once in sync
+        self._await_first = False
         self.mpv.register_event_callback(self._on_event)
 
     # --- events ---------------------------------------------------------------------------------------------
@@ -103,6 +105,9 @@ class MpvPlayer:
         eid = ev.event_id.value
         if eid == mpv.MpvEventID.PLAYBACK_RESTART:      # first frame after load / seek: VLC's "Playing"
             self._state = 'Playing'
+            if self._await_first:
+                self._await_first = False
+                self.first_pic = time.monotonic()
             for cb in list(self.playing_callbacks):
                 try:
                     cb(None)
@@ -138,7 +143,7 @@ class MpvPlayer:
                 if end is not None:
                     self.last_jump = now
                     self.jumps += 1
-                    self.mpv.seek(end - CATCHUP_TARGET_S, 'absolute')
+                    self.mpv.seek(end - CATCHUP_JUMP_TO_S, 'absolute')
                     print(f"catch-up: {buffered:.1f}s behind -> jump to live")
                     return
             except Exception as e:
@@ -148,6 +153,10 @@ class MpvPlayer:
             speed = min(CATCHUP_MAX_SPEED, max(CATCHUP_MIN_SPEED, 1.0 + CATCHUP_GAIN * (buffered - CATCHUP_TARGET_S)))
         else:
             speed = 1.0
+            if self.first_pic is not None and buffered <= CATCHUP_DONE_S:
+                name = self.media.url.split('/')[-1].split('?')[0] if self.media else ''
+                print(f"catch-up: {name} in sync {now - self.first_pic:.1f}s after its first picture ({self.jumps} jumps)")
+                self.first_pic = None
         if abs(speed - self.speed) >= 0.02 or (speed == 1.0) != (self.speed == 1.0):
             self._set_speed(speed)
         self.behind = buffered
@@ -184,6 +193,8 @@ class MpvPlayer:
         if self.widget is None or self.widget.ctx is None:
             return 0                                   # starts once the GL widget is ready (initializeGL)
         self._state = 'Opening'
+        self._await_first = True
+        self.first_pic = None
         self.mpv.mute = self._muted
         self.mpv.play(self.media.url)
         return 0
@@ -269,9 +280,10 @@ CATCHUP_START_S = CATCHUP_TARGET_S + 0.2      # start speeding up above this...
 CATCHUP_DONE_S = CATCHUP_TARGET_S + 0.05      # ...and stop once back within 50 ms of the target
 CATCHUP_GAIN = 1.0                            # +100 % speed per second over the target
 CATCHUP_MIN_SPEED = 1.10                      # no slow crawl onto the target
-CATCHUP_MAX_SPEED = 1.50                      # with sound: still listenable (pitch kept)
-CATCHUP_JUMP_S = float(os.environ.get('MTV_CATCHUP_JUMP', '2.0'))   # further behind: skip ahead in the buffer
-CATCHUP_JUMP_COOLDOWN_S = 5.0
+CATCHUP_MAX_SPEED = float(os.environ.get('MTV_CATCHUP_MAX', '1.5'))                     # with sound: still listenable (pitch kept)
+CATCHUP_JUMP_S = float(os.environ.get('MTV_CATCHUP_JUMP', '0.8'))   # further behind: skip ahead in the buffer (tested 0.5-2.0: 0.8 reached green fastest)
+CATCHUP_JUMP_COOLDOWN_S = float(os.environ.get('MTV_CATCHUP_JUMP_COOLDOWN', '5.0'))
+CATCHUP_JUMP_TO_S = float(os.environ.get('MTV_CATCHUP_JUMP_TO', str(CATCHUP_TARGET_S)))  # land this far behind
 CATCHUP_RETUNE_S = 10.0                       # further behind: reconnect (a connect burst of ~5 s is drained instead)
 CATCHUP_RETUNE_COOLDOWN_S = 20.0
 
