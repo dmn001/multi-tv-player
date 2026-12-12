@@ -864,7 +864,9 @@ class EPGOverlay(QWidget):
         self.now_label.setWordWrap(True)
         self.next_label.setWordWrap(True)
         if is_single_fs:
-            self.setFixedWidth(900)
+            # Full screen: use the width, leaving room either side for the channel number in the top-left corner
+            w = self.target_widget.width() if hasattr(self, 'target_widget') else 1920
+            self.setFixedWidth(max(900, w - 2 * 170))
             self.now_label.setStyleSheet("font-weight: bold; font-size: 25px; color: white; border: none; padding: 0px; margin: 0px; background: transparent;")
             self.desc_label.setStyleSheet("font-size: 19px; color: #dddddd; border: none; padding: 0px; margin: 0px; background: transparent;")
             self.progress_bar.set_fullscreen(True)
