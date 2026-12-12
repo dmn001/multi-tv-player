@@ -297,6 +297,13 @@ class MpvPlayer:
         except Exception:
             return -1
 
+    def set_sub_hidden(self, hidden):
+        """Hide / show the subtitles without changing the chosen track (a grid too small to read them)."""
+        try:
+            self.mpv.sub_visibility = not hidden
+        except Exception:
+            pass
+
     def video_set_spu(self, track_id):
         self.mpv.sid = 'no' if track_id is None or track_id < 0 else int(track_id)
         return 0

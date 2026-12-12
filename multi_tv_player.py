@@ -323,6 +323,9 @@ class SyncBadge(QWidget):
             p.drawText(r, Qt.AlignRight | Qt.AlignVCenter, self.text)
 
 
+GRID_SUBS = os.environ.get("MTV_GRID_SUBS", "1") != "0"   # 0: subtitles hidden in grids of more than 4 (shown in 1x1)
+GUIDE_BG_ALPHA = int(os.environ.get("MTV_GUIDE_BG_ALPHA", "180"))   # grid guide background: 0 (clear, outlined text) - 255
+FS_GUIDE_BG_ALPHA = 180                                              # 1x1 keeps the dark box
 GUIDE_FONT_SCALE = float(os.environ.get("MTV_GUIDE_FONT_SCALE", "1.0"))   # guide text size (2.0 on a Steam Deck)
 GUIDE_COMPACT = os.environ.get("MTV_GUIDE_COMPACT") == "1"   # grid guide: one line each, cut off with "..." (small screens)
 GUIDE_FS_SCALE = 1.0 + (GUIDE_FONT_SCALE - 1.0) * 0.6        # full screen has room, so it grows less
@@ -987,13 +990,23 @@ class GuideLabel(QLabel):
         return False if self._elide else super().hasHeightForWidth()
 
     def paintEvent(self, event):
-        if not self._elide:
+        outline = getattr(self, "outline", False)   # clear guide background: dark outline keeps text readable
+        if not self._elide and not outline:
             return super().paintEvent(event)
         p = QPainter(self)
-        p.setPen(self.palette().color(self.foregroundRole()))
         p.setFont(self.font())
-        p.drawText(self.rect(), Qt.AlignLeft | Qt.AlignVCenter,
-                   self.fontMetrics().elidedText(self.text(), Qt.ElideRight, self.width()))
+        if self._elide:
+            flags, text = Qt.AlignLeft | Qt.AlignVCenter, self.fontMetrics().elidedText(self.text(), Qt.ElideRight, self.width())
+        else:
+            flags, text = Qt.AlignLeft | Qt.AlignTop | Qt.TextWordWrap, self.text()
+        r = self.rect()
+        if outline:                              # text drawn 8 times in black around it: cheap, repaints only on change
+            p.setPen(QColor(0, 0, 0, 230))
+            for dx, dy in ((-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)):
+                p.drawText(r.translated(dx, dy), flags, text)
+            p.drawText(r.translated(2, 2), flags, text)
+        p.setPen(self.palette().color(self.foregroundRole()))
+        p.drawText(r, flags, text)
         p.end()
 
 
@@ -1013,7 +1026,7 @@ class EPGOverlay(QWidget):
         self.bg_frame.setObjectName("epgBg")
         self.bg_frame.setStyleSheet("""
             #epgBg {
-                background-color: rgba(0, 0, 0, 180);
+                background-color: rgba(0, 0, 0, %d);
                 border-radius: 8px;
                 border: none;
             }
@@ -1024,7 +1037,8 @@ class EPGOverlay(QWidget):
                 padding: 0px;
                 border: none;
             }
-        """)
+        """ % GUIDE_BG_ALPHA)
+        self._bg_style = self.bg_frame.styleSheet()
         main_layout.addWidget(self.bg_frame)
         
         self.layout = QVBoxLayout(self.bg_frame)
@@ -1079,9 +1093,14 @@ class EPGOverlay(QWidget):
         self.setFixedWidth(width)
         now_px, desc_px, next_px = (round(x * s) for x in sizes)
         self.now_label.setStyleSheet(f"font-weight: bold; font-size: {now_px}px; color: white; border: none; padding: 0px; margin: 0px; background: transparent;")
-        self.desc_label.setStyleSheet(f"font-size: {desc_px}px; color: #dddddd; border: none; padding: 0px; margin: 0px; background: transparent;")
+        self.desc_label.setStyleSheet(f"font-size: {desc_px}px; color: #eeeeee; border: none; padding: 0px; margin: 0px; background: transparent;")
         self.progress_bar.set_fullscreen(is_single_fs)
-        self.next_label.setStyleSheet(f"font-size: {next_px}px; color: #aaaaaa; border: none; padding: 0px; margin: 0px; background: transparent;")
+        self.next_label.setStyleSheet(f"font-size: {next_px}px; color: #cccccc; border: none; padding: 0px; margin: 0px; background: transparent;")
+        alpha = FS_GUIDE_BG_ALPHA if is_single_fs else GUIDE_BG_ALPHA
+        self.bg_frame.setStyleSheet(self._bg_style.replace("rgba(0, 0, 0, %d)" % GUIDE_BG_ALPHA, "rgba(0, 0, 0, %d)" % alpha))
+        for lab in (self.now_label, self.desc_label, self.next_label):
+            lab.outline = alpha < 120
+            lab.update()
         compact = GUIDE_COMPACT and not is_single_fs    # grid on a small screen: three single lines
         for lab in (self.now_label, self.desc_label, self.next_label):
             lab.set_elide(compact)
@@ -1401,8 +1420,23 @@ class MultiPlayerApp(QMainWindow):
         
         self.installEventFilter(self)
 
+    def _apply_grid_subs(self):
+        """MTV_GRID_SUBS=0: subtitles hidden on every screen while a grid of more than 4 is showing; the 1x1
+        screen shows them (the SUB on/off choice is kept)."""
+        if GRID_SUBS:
+            return
+        hide_grid = not self.single_fs_active and len(self.videos) > 4
+        key = (hide_grid, self.single_fs_index if self.single_fs_active else None, len(self.players))
+        if key == getattr(self, '_grid_subs_key', None):
+            return
+        self._grid_subs_key = key
+        for pl in self.players:
+            if hasattr(pl, 'set_sub_hidden'):
+                pl.set_sub_hidden(hide_grid)
+
     def _sync_ui_tick(self):
         """Show each screen's catch-up (mpv backend) with a sync dot, like the TV apps."""
+        self._apply_grid_subs()
         try:
             from mpv_backend import CATCHUP_TARGET_S
         except Exception:

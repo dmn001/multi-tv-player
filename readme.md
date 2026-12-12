@@ -146,7 +146,8 @@ exec env MTV_TV_MODE=1 QT_QPA_PLATFORM=xcb QT_XCB_GL_INTEGRATION=xcb_egl QT_SCAL
 
 On a small screen such as the Deck's, add `MTV_GUIDE_FONT_SCALE=2` for bigger guide text (Y on the controller
 hides the guide). `MTV_GUIDE_COMPACT=1` keeps the grid guide to one line each for the title, description and
-what's next, cut off with "...".
+what's next, cut off with "...". `MTV_GUIDE_BG_ALPHA=0` makes the grid guide clear with outlined text (1x1 keeps
+its dark box), and `MTV_GRID_SUBS=0` hides subtitles in grids of more than 4 screens (1x1 still shows them).
 
 Tested on a Steam Machine (4K TV) and a Steam Deck, both with the packages in an Arch Linux Distrobox
 (`pacman -S python python-pip pyside6 mpv mesa python-evdev python-pillow python-requests python-yaml noto-fonts`,
