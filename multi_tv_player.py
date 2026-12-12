@@ -603,6 +603,9 @@ class OverlayControls(QWidget):
         rect = self.target_widget.geometry()
         # Never wider than its own screen (the channel name box shrinks; it used to run into the next tile)
         self.setMaximumWidth(rect.width())
+        # Full screen has room: show the whole channel and programme name; in the grid the box may shrink
+        fs = getattr(self.master_app, 'single_fs_active', False)
+        self.channel_dropdown.setMinimumWidth(min(520, rect.width() // 3) if fs else 0)
         self.adjustSize()
         if self.width() > rect.width():
             self.resize(rect.width(), self.height())
