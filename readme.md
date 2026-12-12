@@ -1,6 +1,6 @@
 # multi-tv-player
 
-A Python application to display multiple IPTV streams simultaneously, using VLC on Windows and mpv on Linux (including a Steam Machine / SteamOS, driven by a game controller). It features a robust PySide6-based UI, interactive video overlays (muting, EPG data, subtitles, screenshots), scroll navigation, and seamless group switching.
+A Python application to display multiple IPTV streams simultaneously using mpv (libmpv), on Windows and Linux, including a Steam Machine / SteamOS driven by a game controller. VLC is still available as a fallback. It features a robust PySide6-based UI, interactive video overlays (muting, EPG data, subtitles, screenshots), scroll navigation, and seamless group switching.
 
 ![Latest grid screenshot](2026-07-03_screenshot.png)
 
@@ -21,9 +21,13 @@ A Python application to display multiple IPTV streams simultaneously, using VLC 
 * **Background Unloading:** Watch one channel full screen for 5 minutes and the hidden channels are stopped to save bandwidth and tuners. They resume automatically when shown again (set `background_unload_minutes` in the config; `0` disables it).
 * **Global Control Panel:** A floating companion window provides system-wide toggles (Mute All, Unmute All, Subs, Combined Screenshots) and lets you instantly switch between your predefined channel groups.
 
-**Platforms:** Windows uses VLC (drawn into each tile with `set_hwnd`). Linux uses **libmpv** drawn inside Qt
-(OpenGL), which also works under Wayland / gamescope where VLC's X-window output froze. See
-[Linux and the Steam Machine](#linux-and-the-steam-machine).
+**Platforms:** every tile is **libmpv** drawn inside Qt (OpenGL), on Windows and Linux. It also works under
+Wayland / gamescope, where VLC's X-window output froze, and adds live catch-up. `MTV_BACKEND=vlc` uses the old VLC
+path (Windows: `set_hwnd`). See [Linux and the Steam Machine](#linux-and-the-steam-machine).
+
+**mpv on Windows:** download `mpv-dev-x86_64-<date>.7z` from
+[shinchiro/mpv-winbuild-cmake releases](https://github.com/shinchiro/mpv-winbuild-cmake/releases), put
+`libmpv-2.dll` from it next to `multi_tv_player.py`, and `pip install mpv`.
 
 ---
 
@@ -31,8 +35,10 @@ A Python application to display multiple IPTV streams simultaneously, using VLC 
 
 - **TVHeadend server** or any HTTP playlist serving an M3U-style list (must be accessible at a URL)
 - Python 3.8+
-- VLC media player installed and available in your system PATH
+- libmpv: on Windows `libmpv-2.dll` next to `multi_tv_player.py` (see above); on Linux the system package
+- VLC media player installed and in your PATH (still imported, and used with `MTV_BACKEND=vlc`)
 - Python packages:
+  - `mpv` (python-mpv)
   - `PySide6`
   - `python-vlc`
   - `screeninfo`
@@ -143,8 +149,8 @@ Settings (environment): `MTV_CATCHUP_TARGET` (0.3), `MTV_CATCHUP_JUMP` (0.8), `M
 
 ## Notes & Limitations
 
-- **Windows**: VLC with `player.set_hwnd`, Direct3D11 video and DirectSound audio.
-- **Linux**: mpv (see below). Live catch-up, the sync dots and controller support are in the mpv version only.
+- **mpv** (default): hardware decoding, live catch-up and sync dots; the game controller works on Linux.
+- **VLC** (`MTV_BACKEND=vlc`): Windows uses `player.set_hwnd`, Direct3D11 video and DirectSound audio. No catch-up.
 - Limited subtitle support, selects first available track.
 - Only supports M3U-style playlists served via HTTP.
 

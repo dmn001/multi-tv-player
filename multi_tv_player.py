@@ -1238,12 +1238,15 @@ class MultiPlayerApp(QMainWindow):
         self.warm_timer = QTimer(self)
         self.warm_timer.timeout.connect(self._expire_warm_pool)
 
-        # Force VLC to use Direct3D11, as older renderers (Direct3D9) often create a 1px border
-        if sys.platform == 'win32':
+        # Video backend: mpv (libmpv drawn inside Qt, mpv_backend.py) everywhere; on Windows it needs
+        # libmpv-2.dll next to this file. MTV_BACKEND=vlc keeps the old VLC path as a fallback for now.
+        backend = os.environ.get("MTV_BACKEND", "mpv")
+        if backend != "mpv" and sys.platform == 'win32':
+            # Force VLC to use Direct3D11, as older renderers (Direct3D9) often create a 1px border
             self.instance = vlc.Instance('--quiet', '--network-caching=100', "--aout=directsound", "--vout=direct3d11", "--no-keyboard-events")
-        elif os.environ.get("MTV_BACKEND", "mpv") == "mpv":
-            # Linux (Steam Machine): libmpv drawn inside Qt (mpv_backend.py). VLC 3's X-window output froze /
-            # went blocky under Xwayland / gamescope; mpv played 3x3 HD cleanly.
+        elif backend == "mpv":
+            # VLC 3's X-window output froze / went blocky under Xwayland / gamescope; mpv played 3x3 HD cleanly
+            # and adds live catch-up.
             from mpv_backend import MpvInstance
             self.instance = MpvInstance(cache_ms=int(os.environ.get("MTV_CACHE_MS", "1000")))
         else:
