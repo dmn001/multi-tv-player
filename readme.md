@@ -2,7 +2,7 @@
 
 **New:** runs on Linux and SteamOS (Steam Machine, in Gaming Mode) with a game controller. See [Linux and the Steam Machine](#linux-and-the-steam-machine).
 
-A Python application to display multiple IPTV streams simultaneously using mpv (libmpv), on Windows and Linux, including a Steam Machine / SteamOS driven by a game controller. VLC is still available as a fallback. It features a robust PySide6-based UI, interactive video overlays (muting, EPG data, subtitles, screenshots), scroll navigation, and seamless group switching.
+A multi-view player for **Tvheadend**: watch up to 9 live channels at once in a grid, with programme guides, subtitles and live catch-up. Runs on Windows and Linux, including a Steam Machine (SteamOS) with a game controller. Built with Python, PySide6 and mpv. Any M3U playlist served over HTTP also works.
 
 ![Latest grid screenshot](2026-07-03_screenshot.png)
 
@@ -12,7 +12,8 @@ A Python application to display multiple IPTV streams simultaneously using mpv (
 
 ## Key Features
 
-* **Dynamic Grid Layout:** Play multiple VLC streams simultaneously in customizable grid layouts (e.g., 2x2, 3x3) defined via your configuration file.
+* **Dynamic Grid Layout:** Play multiple streams simultaneously in customizable grid layouts (e.g., 2x2, 3x3) defined via your configuration file.
+* **Live Catch-up:** Every screen stays about 0.3 s behind live. A screen that falls behind plays slightly faster (or skips ahead within its buffer) until it's back, shown by a yellow, then green, dot in its corner.
 * **Live EPG Overlays:** Automatically fetches and displays live Electronic Program Guide (EPG) data (Program Name, Start/End Time, Channel Name) seamlessly at the bottom of each video feed.
 * **Single-Fullscreen & Scroll Surfing:** Double-click any channel in the grid to isolate it in full-screen. While in full-screen, **use your mouse scroll wheel** to surf up and down through the channels. Double-click again to return to the grid.
 * **Muted on Launch:** All channels start muted; click one (or press its number) to hear it.
@@ -23,26 +24,20 @@ A Python application to display multiple IPTV streams simultaneously using mpv (
 * **Background Unloading:** Watch one channel full screen for 5 minutes and the hidden channels are stopped to save bandwidth and tuners. They resume automatically when shown again (set `background_unload_minutes` in the config; `0` disables it).
 * **Global Control Panel:** A floating companion window provides system-wide toggles (Mute All, Unmute All, Subs, Combined Screenshots) and lets you instantly switch between your predefined channel groups.
 
-**Platforms:** every tile is **libmpv** drawn inside Qt (OpenGL), on Windows and Linux. It also works under
-Wayland / gamescope, where VLC's X-window output froze, and adds live catch-up. `MTV_BACKEND=vlc` uses the old VLC
-path (Windows: `set_hwnd`). See [Linux and the Steam Machine](#linux-and-the-steam-machine).
-
-**mpv on Windows:** download `mpv-dev-x86_64-<date>.7z` from
-[shinchiro/mpv-winbuild-cmake releases](https://github.com/shinchiro/mpv-winbuild-cmake/releases), put
-`libmpv-2.dll` from it next to `multi_tv_player.py`, and `pip install mpv`.
-
 ---
 
 ## Requirements
 
 - **TVHeadend server** or any HTTP playlist serving an M3U-style list (must be accessible at a URL)
-- Python 3.8+
-- libmpv: on Windows `libmpv-2.dll` next to `multi_tv_player.py` (see above); on Linux the system package
-- VLC media player installed and in your PATH (still imported, and used with `MTV_BACKEND=vlc`)
+- Python 3.10+
+- **libmpv**, the mpv library:
+  - **Windows:** download `mpv-dev-x86_64-<date>.7z` from
+    [shinchiro/mpv-winbuild-cmake releases](https://github.com/shinchiro/mpv-winbuild-cmake/releases) and put
+    `libmpv-2.dll` from it next to `multi_tv_player.py`.
+  - **Linux:** the system package (e.g. `mpv-libs` / `libmpv2`). See [Linux and the Steam Machine](#linux-and-the-steam-machine).
 - Python packages:
   - `mpv` (python-mpv)
   - `PySide6`
-  - `python-vlc`
   - `screeninfo`
   - `requests`
   - `Pillow`
@@ -53,6 +48,9 @@ Install dependencies via:
 ```bash
 pip install -r requirements.txt
 ```
+
+Every screen is libmpv drawn inside Qt (OpenGL), which also works under Wayland / gamescope. The older VLC player
+is optional: install VLC and `pip install python-vlc`, then start with `MTV_BACKEND=vlc` (no live catch-up).
 
 ---
 
@@ -107,8 +105,7 @@ This launches the full-screen video grid. The floating global control panel will
 
 ## Linux and the Steam Machine
 
-On Linux the player uses **libmpv** instead of VLC (`MTV_BACKEND=mpv`, the default there; `MTV_BACKEND=vlc` keeps
-the old path). Each tile is an OpenGL widget that mpv draws into, with hardware decoding (VA-API) where available.
+Each tile is an OpenGL widget that mpv draws into, with hardware decoding (VA-API) where available.
 Tested on a Steam Machine (SteamOS, gamescope): a 3x3 grid of HD channels at full frame rate.
 
 Extra packages on Linux: `libmpv` (system package, e.g. `mpv-libs` / `libmpv2`), and `pip install mpv evdev`.
@@ -152,7 +149,7 @@ Settings (environment): `MTV_CATCHUP_TARGET` (0.3), `MTV_CATCHUP_JUMP` (0.8), `M
 ## Notes & Limitations
 
 - **mpv** (default): hardware decoding, live catch-up and sync dots; the game controller works on Linux.
-- **VLC** (`MTV_BACKEND=vlc`): Windows uses `player.set_hwnd`, Direct3D11 video and DirectSound audio. No catch-up.
+- **VLC** (optional, `MTV_BACKEND=vlc`): Windows uses `player.set_hwnd`, Direct3D11 video and DirectSound audio. No catch-up.
 - Limited subtitle support, selects first available track.
 - Only supports M3U-style playlists served via HTTP.
 

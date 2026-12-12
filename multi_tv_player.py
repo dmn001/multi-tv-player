@@ -11,7 +11,11 @@ import re
 import yaml
 import random
 
-import vlc
+try:
+    import vlc   # optional: only for MTV_BACKEND=vlc (mpv is the default)
+except (ImportError, OSError):
+    vlc = None
+PLAYING_EVENT = vlc.EventType.MediaPlayerPlaying if vlc else "playing"
 from screeninfo import get_monitors
 from PIL import Image
 
@@ -170,13 +174,13 @@ class ChannelOverlay(QWidget):
         self.em = self.player.event_manager()
         # Keep a strong reference to the callback to prevent garbage collection
         self._on_playing_cb = lambda e: self.playing_signal.emit()
-        self.em.event_attach(vlc.EventType.MediaPlayerPlaying, self._on_playing_cb)
+        self.em.event_attach(PLAYING_EVENT, self._on_playing_cb)
 
     def detach_player(self):
         # Stop VLC calling back into this overlay before its player is released
         try:
             if getattr(self, 'em', None) is not None:
-                self.em.event_detach(vlc.EventType.MediaPlayerPlaying)
+                self.em.event_detach(PLAYING_EVENT)
         except Exception:
             pass
         self.em = None
@@ -1241,6 +1245,8 @@ class MultiPlayerApp(QMainWindow):
         # Video backend: mpv (libmpv drawn inside Qt, mpv_backend.py) everywhere; on Windows it needs
         # libmpv-2.dll next to this file. MTV_BACKEND=vlc keeps the old VLC path as a fallback for now.
         backend = os.environ.get("MTV_BACKEND", "mpv")
+        if backend != "mpv" and vlc is None:
+            sys.exit("MTV_BACKEND=vlc needs VLC and python-vlc installed (pip install python-vlc)")
         if backend != "mpv" and sys.platform == 'win32':
             # Force VLC to use Direct3D11, as older renderers (Direct3D9) often create a 1px border
             self.instance = vlc.Instance('--quiet', '--network-caching=100', "--aout=directsound", "--vout=direct3d11", "--no-keyboard-events")
@@ -1912,7 +1918,7 @@ class MultiPlayerApp(QMainWindow):
                           f"speed={pl.speed:.2f} state={pl.get_state()}")
                     continue
                 m = pl.get_media()
-                st = vlc.MediaStats() if m else None
+                st = vlc.MediaStats() if (m and vlc) else None
                 if st and not m.get_stats(st):
                     st = None
                 if st:
