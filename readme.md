@@ -144,6 +144,10 @@ cd ~/multi-tv-player
 exec env MTV_TV_MODE=1 QT_QPA_PLATFORM=xcb QT_XCB_GL_INTEGRATION=xcb_egl QT_SCALE_FACTOR="$SCALE" python multi_tv_player.py
 ```
 
+On a small screen such as the Deck's, add `MTV_GUIDE_FONT_SCALE=1.6 MTV_GUIDE_COMPACT=1`: bigger guide text, and
+in the grid the guide shows just the time bar and title so it doesn't cover the pictures (full screen still
+shows the description and what's next).
+
 Tested on a Steam Machine (4K TV) and a Steam Deck, both with the packages in an Arch Linux Distrobox
 (`pacman -S python python-pip pyside6 mpv mesa python-evdev python-pillow python-requests python-yaml noto-fonts`,
 then `pip install mpv screeninfo`).

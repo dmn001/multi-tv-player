@@ -323,6 +323,8 @@ class SyncBadge(QWidget):
             p.drawText(r, Qt.AlignRight | Qt.AlignVCenter, self.text)
 
 
+GUIDE_FONT_SCALE = float(os.environ.get("MTV_GUIDE_FONT_SCALE", "1.0"))   # guide text size (1.6 on a Steam Deck)
+GUIDE_COMPACT = os.environ.get("MTV_GUIDE_COMPACT") == "1"   # grid guide = time bar + title only (small screens)
 FS_GUIDE_SIDE = 170        # px kept free either side of the full-screen guide (more when the clock is on)
 DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
@@ -1027,40 +1029,43 @@ class EPGOverlay(QWidget):
         return self.opacity_effect.opacity()
         
     def update_fonts(self, is_single_fs):
-        self.now_label.setWordWrap(True)
-        self.next_label.setWordWrap(True)
+        """Width and text sizes for grid / full screen. MTV_GUIDE_FONT_SCALE enlarges the text and
+        MTV_GUIDE_COMPACT=1 leaves only the time bar and title in the grid (a Steam Deck: big enough to read without
+        covering the pictures; full screen still shows everything). Restyles only when something changed."""
+        s = GUIDE_FONT_SCALE
+        w = self.target_widget.width() if hasattr(self, 'target_widget') else 1920
         if is_single_fs:
             # Full screen: use the width, leaving room either side for the channel number in the top-left corner
-            w = self.target_widget.width() if hasattr(self, 'target_widget') else 1920
-            self.setFixedWidth(max(900, w - 2 * FS_GUIDE_SIDE))
-            self.now_label.setStyleSheet("font-weight: bold; font-size: 25px; color: white; border: none; padding: 0px; margin: 0px; background: transparent;")
-            self.desc_label.setStyleSheet("font-size: 19px; color: #dddddd; border: none; padding: 0px; margin: 0px; background: transparent;")
-            self.progress_bar.set_fullscreen(True)
-            self.next_label.setStyleSheet("font-size: 19px; color: #aaaaaa; border: none; padding: 0px; margin: 0px; background: transparent;")
+            width, sizes = max(900, w - 2 * FS_GUIDE_SIDE), (25, 19, 19)
         else:
-            self.setFixedWidth(600)
-            self.now_label.setStyleSheet("font-weight: bold; font-size: 15px; color: white; border: none; padding: 0px; margin: 0px; background: transparent;")
-            self.desc_label.setStyleSheet("font-size: 13px; color: #dddddd; border: none; padding: 0px; margin: 0px; background: transparent;")
-            self.progress_bar.set_fullscreen(False)
-            self.next_label.setStyleSheet("font-size: 13px; color: #aaaaaa; border: none; padding: 0px; margin: 0px; background: transparent;")
+            width, sizes = min(600, max(200, w - 8)), (15, 13, 13)    # never wider than its screen
+        key = (is_single_fs, width)
+        if key == getattr(self, '_font_key', None):
+            return False
+        self._font_key = key
+        self.now_label.setWordWrap(True)
+        self.next_label.setWordWrap(True)
+        self.setFixedWidth(width)
+        now_px, desc_px, next_px = (round(x * s) for x in sizes)
+        self.now_label.setStyleSheet(f"font-weight: bold; font-size: {now_px}px; color: white; border: none; padding: 0px; margin: 0px; background: transparent;")
+        self.desc_label.setStyleSheet(f"font-size: {desc_px}px; color: #dddddd; border: none; padding: 0px; margin: 0px; background: transparent;")
+        self.progress_bar.set_fullscreen(is_single_fs)
+        self.next_label.setStyleSheet(f"font-size: {next_px}px; color: #aaaaaa; border: none; padding: 0px; margin: 0px; background: transparent;")
+        compact = GUIDE_COMPACT and not is_single_fs
+        self.desc_label.setVisible(not compact)
+        self.next_label.setVisible(not compact)
+        self.now_label.setWordWrap(not compact)        # compact: one line, cut off with "..." by the label
+        return True
 
     def update_position(self):
         if not hasattr(self, 'target_widget') or not self.target_widget.isVisible() or self.target_widget.width() == 0:
             return
-            
         is_fs = getattr(self.master_app, 'single_fs_active', False)
-        fs_changed = not hasattr(self, 'last_is_fs') or self.last_is_fs != is_fs
-        self.last_is_fs = is_fs
-        
-        self.update_fonts(is_fs)
-            
         rect = self.target_widget.geometry()
-        
-        if fs_changed:
+        if self.update_fonts(is_fs):
             self.layout.invalidate()
             h = self.layout.heightForWidth(self.width()) if self.layout.hasHeightForWidth() else self.layout.sizeHint().height()
             self.setFixedHeight(h)
-            
         self.move((rect.width() - self.width()) // 2, 0)
         
     def hide_instantly(self):
