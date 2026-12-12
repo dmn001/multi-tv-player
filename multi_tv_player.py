@@ -954,6 +954,8 @@ class EPGOverlay(QWidget):
     def fade_in(self):
         if not getattr(self.master_app, 'show_epg_overlays', True):
             return
+        if not self.target_widget.isVisible():
+            return          # its screen is hidden (another one is full screen): don't show at the old grid spot
         is_fading_in = self.anim.state() == QPropertyAnimation.Running and self.anim.endValue() == 1.0
         if self.isVisible() and (self.windowOpacity() >= 1.0 or is_fading_in):
             return
@@ -1837,6 +1839,8 @@ class MultiPlayerApp(QMainWindow):
             self.update_window_state()
 
     def toggle_single_fullscreen(self, index):
+        if getattr(self, 'pad_hl', None) is not None:
+            self.pad_hl.hide()          # controller frame: gone at once (it lingered through the switch)
         self.setUpdatesEnabled(False)
         
         if self.single_fs_active and self.single_fs_index == index:
