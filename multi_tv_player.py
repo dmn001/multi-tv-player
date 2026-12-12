@@ -1285,8 +1285,8 @@ class MultiPlayerApp(QMainWindow):
         # Background unloading: after watching one channel full screen for a while,
         # stop the hidden players so they stop using bandwidth / TVHeadend tuners.
         # Set background_unload_minutes in the config to change the delay (0 = never).
-        # Full-screen clock: on by default in TV mode; config show_clock: true/false overrides
-        self.show_clock = bool(self.config.get('show_clock', os.environ.get("MTV_TV_MODE") == "1"))
+        # Full-screen clock (fades with the guide): on unless the config says show_clock: false
+        self.show_clock = bool(self.config.get('show_clock', True))
         global FS_GUIDE_SIDE
         if self.show_clock:
             FS_GUIDE_SIDE = 470    # room for the date and time beside the full-screen guide
@@ -1809,17 +1809,66 @@ class MultiPlayerApp(QMainWindow):
 
     def update_window_state(self):
         app_fs = getattr(self, 'app_fs_active', False)
-        if app_fs or self.single_fs_active:
-            if not self.isFullScreen():
-                self._was_maximized = self.isMaximized()
-                self.showFullScreen()
-                self._set_fullscreen_frame(True)
+        want = bool(app_fs or self.single_fs_active)
+        if want == getattr(self, '_in_fs', False):
+            return
+        self._in_fs = want
+        if sys.platform == 'win32':
+            self._win_fullscreen(want)
+            return
+        if want:
+            self._was_maximized = self.isMaximized()
+            self.showFullScreen()
         else:
-            if self.isFullScreen():
-                self._set_fullscreen_frame(False)
-                self.showNormal()
-                if getattr(self, '_was_maximized', False):
-                    self.showMaximized()
+            self.showNormal()
+            if getattr(self, '_was_maximized', False):
+                self.showMaximized()
+
+    def _win_fullscreen(self, on):
+        """Windows full screen without Qt's showFullScreen(). A window that exactly covers the monitor and is
+        drawn with OpenGL (mpv) gets "exclusive" full screen from Windows: the monitor shows the video directly
+        and the overlay windows (guide, numbers, bar, clock) disappear, with flicker as it switches. So: no
+        title bar and a thin border whose colour is "none", with the window exactly the monitor's size, so the
+        drawn (client) area is 1 px smaller than the screen and Windows keeps compositing (Qt's own fix)."""
+        import ctypes
+        from ctypes import wintypes
+        u = ctypes.windll.user32
+        hwnd = wintypes.HWND(int(self.winId()))
+        GWL_STYLE = -16
+        WS_CAPTION, WS_THICKFRAME, WS_BORDER = 0x00C00000, 0x00040000, 0x00800000
+        SWP_NOZORDER, SWP_NOACTIVATE, SWP_FRAMECHANGED = 0x0004, 0x0010, 0x0020
+
+        class WINDOWPLACEMENT(ctypes.Structure):
+            _fields_ = [("length", wintypes.UINT), ("flags", wintypes.UINT), ("showCmd", wintypes.UINT),
+                        ("ptMinPosition", wintypes.POINT), ("ptMaxPosition", wintypes.POINT),
+                        ("rcNormalPosition", wintypes.RECT)]
+
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                        ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+        u.GetWindowLongW.restype = ctypes.c_long
+        if on:
+            wp = WINDOWPLACEMENT(); wp.length = ctypes.sizeof(wp)
+            u.GetWindowPlacement(hwnd, ctypes.byref(wp))
+            self._win_saved = (u.GetWindowLongW(hwnd, GWL_STYLE), wp)
+            style = (self._win_saved[0] & ~(WS_CAPTION | WS_THICKFRAME)) | WS_BORDER
+            u.SetWindowLongW(hwnd, GWL_STYLE, ctypes.c_long(style))
+            mi = MONITORINFO(); mi.cbSize = ctypes.sizeof(mi)
+            u.GetMonitorInfoW(u.MonitorFromWindow(hwnd, 2), ctypes.byref(mi))
+            r = mi.rcMonitor
+            u.SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                           SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)
+            self._set_fullscreen_frame(True)
+        else:
+            saved = getattr(self, '_win_saved', None)
+            self._set_fullscreen_frame(False)
+            if saved:
+                style, wp = saved
+                u.SetWindowLongW(hwnd, GWL_STYLE, ctypes.c_long(style))
+                u.SetWindowPlacement(hwnd, ctypes.byref(wp))
+                u.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x0001 | 0x0002 | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)
+        QTimer.singleShot(150, self._reposition_all_overlays)
 
     def _set_fullscreen_frame(self, is_fs):
         # Windows 11 keeps drawing its 1px DWM window border (light grey/white) and

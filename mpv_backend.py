@@ -117,7 +117,9 @@ class MpvPlayer:
                 self._await_first = False
                 self.first_pic = time.monotonic()
                 if getattr(self, 'play_at', None):
-                    print(f"mpv: first picture {self.first_pic - self.play_at:.1f}s after play")
+                    print(f"mpv: first picture {self.first_pic - self.play_at:.1f}s after play "
+                          f"(decoder {self.mpv.hwdec_current or 'software'}, {self.mpv.video_params and self.mpv.video_params.get('w')}x"
+                          f"{self.mpv.video_params and self.mpv.video_params.get('h')})")
             for cb in list(self.playing_callbacks):
                 try:
                     cb(None)
