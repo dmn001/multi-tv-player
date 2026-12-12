@@ -12,9 +12,10 @@ Note: libmpv needs LC_NUMERIC=C, and Qt changes the locale when QApplication sta
 """
 import os
 import threading
+import time
 
 import mpv
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Signal, QTimer
 from PySide6.QtGui import QOpenGLContext
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
@@ -81,7 +82,7 @@ class MpvPlayer:
     """Stands in for vlc.MediaPlayer."""
     def __init__(self, cache_ms=1000, hwdec=None):
         self.mpv = mpv.MPV(vo='libmpv', hwdec=hwdec or os.environ.get('MTV_MPV_HWDEC', 'auto-safe'),
-                           cache='yes', demuxer_readahead_secs=max(0.1, cache_ms / 1000.0),
+                           cache='yes', demuxer_readahead_secs=30,
                            keep_open='no', idle='yes', input_default_bindings=False, osc=False,
                            sub_auto='no', ytdl=False, terminal=False)
         self.media = None
@@ -91,6 +92,8 @@ class MpvPlayer:
         self._want_play = False
         self._muted = False
         self._state = 'Stopped'
+        self.speed = 1.0
+        self.last_retune = 0.0
         self.mpv.register_event_callback(self._on_event)
 
     # --- events ---------------------------------------------------------------------------------------------
@@ -108,6 +111,49 @@ class MpvPlayer:
 
     def event_manager(self):
         return _EventManager(self)
+
+    # --- live catch-up --------------------------------------------------------------------------------------
+    def catchup_tick(self):
+        """Keep about CATCHUP_TARGET of video buffered ahead of the picture, like the TV apps: anything more is
+        played off a little faster (audio keeps its pitch), and far behind means reconnect to jump to live."""
+        if self._state != 'Playing':
+            return
+        buffered = self.buffered()
+        if buffered is None:
+            return
+        now = time.monotonic()
+        if buffered > CATCHUP_RETUNE_S and now - self.last_retune > CATCHUP_RETUNE_COOLDOWN_S:
+            self.last_retune = now
+            print(f"catch-up: {buffered:.1f}s behind -> reconnect ({self.media.url.split('/')[-1] if self.media else ''})")
+            self._set_speed(1.0)
+            self.play()
+            return
+        catching = self.speed > 1.001
+        if buffered > CATCHUP_START_S or (catching and buffered > CATCHUP_DONE_S):
+            speed = min(CATCHUP_MAX_SPEED, max(CATCHUP_MIN_SPEED, 1.0 + CATCHUP_GAIN * (buffered - CATCHUP_TARGET_S)))
+        else:
+            speed = 1.0
+        if abs(speed - self.speed) >= 0.02 or (speed == 1.0) != (self.speed == 1.0):
+            self._set_speed(speed)
+        self.behind = buffered
+
+    def buffered(self):
+        """Seconds of stream read ahead of the picture. demuxer-cache-duration reads 0 on channels whose sparse
+        DVB subtitle stream has nothing queued, so measure the read-ahead end against the play position."""
+        try:
+            end, pos = self.mpv.demuxer_cache_time, self.mpv.time_pos
+            if end is not None and pos is not None:
+                return max(0.0, end - pos)
+            return self.mpv.demuxer_cache_duration
+        except Exception:
+            return None
+
+    def _set_speed(self, speed):
+        self.speed = speed
+        try:
+            self.mpv.speed = speed
+        except Exception:
+            pass
 
     # --- media / playback -----------------------------------------------------------------------------------
     def set_media(self, media):
@@ -137,6 +183,7 @@ class MpvPlayer:
 
     def release(self):
         self._want_play = False
+        self.released = True
         if self.widget is not None:
             self.widget.detach()
         try:
@@ -176,8 +223,11 @@ class MpvPlayer:
         return out
 
     def video_get_spu(self):
-        sid = self.mpv.sid
-        return int(sid) if sid not in (None, False, 'no') else -1
+        try:
+            sid = self.mpv.current_tracks.get('sub') if self.mpv.current_tracks else None
+            return int(sid['id']) if sid else -1
+        except Exception:
+            return -1
 
     def video_set_spu(self, track_id):
         self.mpv.sid = 'no' if track_id is None or track_id < 0 else int(track_id)
@@ -198,16 +248,43 @@ class MpvPlayer:
         pass
 
 
+# Live catch-up (same idea as the Android TV apps): hold ~0.5 s of buffer, drain any more by playing faster.
+CATCHUP_TARGET_S = float(os.environ.get('MTV_CATCHUP_TARGET', '0.5'))
+CATCHUP_START_S = CATCHUP_TARGET_S + 0.3      # start speeding up above this...
+CATCHUP_DONE_S = CATCHUP_TARGET_S + 0.05      # ...and stop once back within 50 ms of the target
+CATCHUP_GAIN = 1.0                            # +100 % speed per second over the target
+CATCHUP_MIN_SPEED = 1.10                      # no slow crawl onto the target
+CATCHUP_MAX_SPEED = 1.50                      # with sound: still listenable (pitch kept)
+CATCHUP_RETUNE_S = 10.0                       # further behind: reconnect (a connect burst of ~5 s is drained instead)
+CATCHUP_RETUNE_COOLDOWN_S = 20.0
+
+
 class MpvInstance:
-    """Stands in for vlc.Instance."""
+    """Stands in for vlc.Instance. Also runs the catch-up check for all its players, 4 times a second."""
     def __init__(self, cache_ms=1000):
         self.cache_ms = cache_ms
+        self.players = []
+        self.timer = None
 
     def media_new(self, url):
         return MpvMedia(url)
 
     def media_player_new(self):
-        return MpvPlayer(cache_ms=self.cache_ms)
+        p = MpvPlayer(cache_ms=self.cache_ms)
+        self.players.append(p)
+        if self.timer is None and os.environ.get('MTV_CATCHUP', '1') != '0':
+            self.timer = QTimer()
+            self.timer.setInterval(250)
+            self.timer.timeout.connect(self._tick)
+            self.timer.start()
+        return p
+
+    def _tick(self):
+        for p in list(self.players):
+            if p.mpv is None or getattr(p, 'released', False):
+                self.players.remove(p)
+                continue
+            p.catchup_tick()
 
     def release(self):
         pass

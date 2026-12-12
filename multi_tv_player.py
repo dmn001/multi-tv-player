@@ -213,6 +213,26 @@ class MuteOverlay(ChannelOverlay):
         self.move(x, y)
 
 
+class PadHighlight(QWidget):
+    """Controller selection: a coloured frame around the selected tile (a child of the main window, so it is
+    drawn over the video by Qt itself). Fades away a few seconds after the last controller press."""
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
+        self.hide()
+
+    def paintEvent(self, event):
+        from PySide6.QtGui import QPainter, QPen, QColor
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w = 6
+        p.setPen(QPen(QColor(0, 0, 0, 170), w + 4))
+        p.drawRect(self.rect().adjusted(w // 2 + 2, w // 2 + 2, -(w // 2 + 2), -(w // 2 + 2)))
+        p.setPen(QPen(QColor(255, 196, 0), w))
+        p.drawRect(self.rect().adjusted(w // 2 + 2, w // 2 + 2, -(w // 2 + 2), -(w // 2 + 2)))
+
+
 class OverlayControls(QWidget):
     def __init__(self, master_app, target_widget, player, index):
         super().__init__(master_app)
@@ -1053,6 +1073,11 @@ class MultiPlayerApp(QMainWindow):
         # A = full screen / back, B = back, D-pad in full screen = surf, X = subtitles, Y = guide,
         # LB / RB = channel group, Start = mute all / unmute. Quit with the Steam button -> Exit game.
         self.pad_sel = 0
+        self.pad_hl = PadHighlight(self)
+        self.pad_hl_timer = QTimer(self)
+        self.pad_hl_timer.setSingleShot(True)
+        self.pad_hl_timer.setInterval(int(os.environ.get("MTV_PAD_HIGHLIGHT_MS", "6000")))
+        self.pad_hl_timer.timeout.connect(self.pad_hl.hide)
         try:
             from gamepad import start_gamepad
             self._gamepad = start_gamepad(self.on_gamepad)
@@ -1087,9 +1112,27 @@ class MultiPlayerApp(QMainWindow):
             self._reposition_timer.start()
             self._reposition_settle_timer.start()
 
+    def update_pad_highlight(self, show=False):
+        """Put the controller frame on the selected tile (show=True: a press, so show it and restart the fade)."""
+        hl = getattr(self, 'pad_hl', None)
+        if hl is None:
+            return
+        if self.single_fs_active or not self.videos:
+            hl.hide()
+            return
+        if not show and not hl.isVisible():
+            return
+        v = self.videos[min(self.pad_sel, len(self.videos) - 1)]
+        hl.setGeometry(v.geometry())
+        hl.raise_()
+        hl.show()
+        hl.update()
+        self.pad_hl_timer.start()
+
     def _reposition_all_overlays(self):
         if not self.isVisible():
             return
+        self.update_pad_highlight()
         for o in self.overlays:
             o.update_position()
         for c in self.channel_overlays:
@@ -1499,8 +1542,18 @@ class MultiPlayerApp(QMainWindow):
                 self.update_window_state()
 
     def on_gamepad(self, name):
+        self._on_gamepad(name)
+        if name not in ("stats", "x", "y", "start"):
+            # after the layout settles (full screen <-> grid), frame the selected tile
+            QTimer.singleShot(60, lambda: self.update_pad_highlight(show=True))
+
+    def _on_gamepad(self, name):
         if name == "stats":          # diagnostics (test pipe only)
             for i, pl in enumerate(self.players):
+                if hasattr(pl, 'catchup_tick'):
+                    print(f"stats {i+1}: frames={pl.frames_drawn} behind={pl.buffered() or -1:.2f}s pos={pl.mpv.time_pos or 0:.1f} dur={pl.mpv.demuxer_cache_duration or 0:.2f} "
+                          f"speed={pl.speed:.2f} state={pl.get_state()}")
+                    continue
                 m = pl.get_media()
                 st = vlc.MediaStats() if m else None
                 if st and not m.get_stats(st):
