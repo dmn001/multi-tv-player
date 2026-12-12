@@ -1358,17 +1358,6 @@ class MultiPlayerApp(QMainWindow):
         # Default main window size to 1080p instead of forcing borderless fullscreen
         self.resize(1920, 1080)
 
-        # Debounced overlay repositioning (replaces QTimer.singleShot storms on move/resize)
-        self._reposition_timer = QTimer(self)
-        self._reposition_timer.setSingleShot(True)
-        self._reposition_timer.setInterval(30)
-        self._reposition_timer.timeout.connect(self._reposition_all_overlays)
-
-        self._reposition_settle_timer = QTimer(self)
-        self._reposition_settle_timer.setSingleShot(True)
-        self._reposition_settle_timer.setInterval(250)
-        self._reposition_settle_timer.timeout.connect(self._reposition_all_overlays)
-
         # Hover checker (40ms = 25Hz, plenty responsive for hover fades)
         self.hover_timer = QTimer(self)
         self.hover_timer.setInterval(40)
@@ -1376,11 +1365,6 @@ class MultiPlayerApp(QMainWindow):
         self.hover_timer.start()
         
         self.installEventFilter(self)
-
-    def _schedule_reposition(self):
-        if hasattr(self, '_reposition_timer'):
-            self._reposition_timer.start()
-            self._reposition_settle_timer.start()
 
     def _sync_ui_tick(self):
         """Show each screen's catch-up (mpv backend) with a sync dot, like the TV apps."""
@@ -1474,19 +1458,11 @@ class MultiPlayerApp(QMainWindow):
         self.pad_hl_timer.start()
 
     def _reposition_all_overlays(self):
+        """The screens' overlays are their children and follow them by themselves. Left to place here: the
+        controller frame (a child of the main window) and the floating control panel (a separate window)."""
         if not self.isVisible():
             return
         self.update_pad_highlight()
-        for b in getattr(self, 'sync_badges', {}).values():
-            b.update_position()
-        for o in self.overlays:
-            o.update_position()
-        for c in self.channel_overlays:
-            c.update_position()
-        for m in self.mute_overlays:
-            m.update_position()
-        for e in self.epg_overlays:
-            e.update_position()
         if hasattr(self, 'controls_window'):
             self.controls_window.position_bottom_center()
 
@@ -1580,11 +1556,12 @@ class MultiPlayerApp(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._schedule_reposition()
+        self._reposition_all_overlays()
 
     def moveEvent(self, event):
         super().moveEvent(event)
-        self._schedule_reposition()
+        if hasattr(self, 'controls_window'):
+            self.controls_window.position_bottom_center()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -1636,15 +1613,7 @@ class MultiPlayerApp(QMainWindow):
                 self.handle_arrow_cycle(direction)
                 return True
                 
-        if event.type() in (QEvent.Move, QEvent.Resize):
-            for overlay in self.overlays:
-                overlay.update_position()
-            for chan_overlay in getattr(self, 'channel_overlays', []):
-                chan_overlay.update_position()
-            for mute_overlay in getattr(self, 'mute_overlays', []):
-                mute_overlay.update_position()
-                
-        elif event.type() == QEvent.MouseButtonRelease:
+        if event.type() == QEvent.MouseButtonRelease:
             if obj in self.videos:
                 index = self.videos.index(obj)
                 
@@ -2113,9 +2082,6 @@ class MultiPlayerApp(QMainWindow):
             for chan_overlay in getattr(self, 'channel_overlays', []):
                 chan_overlay.show_number()
                 
-            for epg in getattr(self, 'epg_overlays', []):
-                QTimer.singleShot(100, epg.update_position)
-                
             self.update_window_state()
         else:
             # Go single fullscreen
@@ -2140,7 +2106,6 @@ class MultiPlayerApp(QMainWindow):
                 self.epg_mode = 'hover'
                 
             if index < len(getattr(self, 'epg_overlays', [])):
-                QTimer.singleShot(100, self.epg_overlays[index].update_position)
                 self.epg_overlays[index].fade_in()
             
             if self.single_fs_index != -1 and self.single_fs_index != index:
@@ -2160,12 +2125,6 @@ class MultiPlayerApp(QMainWindow):
             
         self.setUpdatesEnabled(True)
         self._update_background_unload()
-        
-        for delay in (10, 50, 200, 500):
-            QTimer.singleShot(delay, lambda: [o.update_position() for o in self.overlays])
-            QTimer.singleShot(delay, lambda: [c.update_position() for c in getattr(self, 'channel_overlays', [])])
-            QTimer.singleShot(delay, lambda: [m.update_position() for m in getattr(self, 'mute_overlays', [])])
-            QTimer.singleShot(delay, lambda: [e.update_position() for e in getattr(self, 'epg_overlays', [])])
 
     def _update_background_unload(self):
         if self.single_fs_active:
@@ -2301,9 +2260,6 @@ class MultiPlayerApp(QMainWindow):
         self.hover_timer.stop()
         self.bg_unload_timer.stop()
         self.warm_timer.stop()
-        if hasattr(self, '_reposition_timer'):
-            self._reposition_timer.stop()
-            self._reposition_settle_timer.stop()
         if hasattr(self, 'load_timer'):
             self.load_timer.stop()
         for o in self.overlays:
@@ -2579,12 +2535,6 @@ class MultiPlayerApp(QMainWindow):
             # Start the first stream immediately, and the timer will handle the rest
             self._load_next_stream()
             self.load_timer.start()
-
-        for delay in (10, 50, 200, 500):
-            QTimer.singleShot(delay, lambda: [o.update_position() for o in self.overlays])
-            QTimer.singleShot(delay, lambda: [c.update_position() for c in self.channel_overlays])
-            QTimer.singleShot(delay, lambda: [m.update_position() for m in self.mute_overlays])
-            QTimer.singleShot(delay, lambda: [e.update_position() for e in self.epg_overlays])
 
         if hasattr(self, 'controls_window'):
             self.controls_window.raise_()
