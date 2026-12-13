@@ -1081,6 +1081,16 @@ class EPGOverlay(QWidget):
 
     def windowOpacity(self):
         return self.opacity_effect.opacity()
+
+    def resizeEvent(self, event):
+        # The opacity effect keeps a picture of the guide at its old size. After any resize - grid <-> full screen,
+        # or a channel switch where the new programme's text is taller / shorter - that stale picture showed for
+        # ~0.5 s, clipped (the Deck: left third missing). Turning the effect off and on drops it.
+        super().resizeEvent(event)
+        eff = getattr(self, 'opacity_effect', None)
+        if eff is not None:
+            eff.setEnabled(False)
+            eff.setEnabled(True)
         
     def update_fonts(self, is_single_fs):
         """Width and text sizes for grid / full screen. MTV_GUIDE_FONT_SCALE enlarges the text and
@@ -1121,11 +1131,7 @@ class EPGOverlay(QWidget):
         if self.update_fonts(is_fs):
             self.layout.invalidate()
             h = self.layout.heightForWidth(self.width()) if self.layout.hasHeightForWidth() else self.layout.sizeHint().height()
-            self.setFixedHeight(h)
-            # The opacity effect keeps a picture of the guide at its old size; after a grid <-> full-screen switch
-            # that stale picture showed for ~0.5 s (old text clipped behind the new). Turning it off and on drops it.
-            self.opacity_effect.setEnabled(False)
-            self.opacity_effect.setEnabled(True)
+            self.setFixedHeight(h)          # (resizeEvent drops the opacity effect's stale picture)
         self.move((rect.width() - self.width()) // 2, 0)
         
     def hide_instantly(self):
