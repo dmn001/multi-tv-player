@@ -195,4 +195,7 @@ For **IPTV playlists** or servers that provide independent streams, the limitati
 
 ## License
 
-MIT License
+GNU Affero General Public License v3.0 (AGPL-3.0); see [LICENSE](LICENSE). You may use, change and share it, including
+commercially, as long as anything you distribute or offer over a network that is based on it is released under the
+same licence with its source code. Versions up to commit 44d6e83 (2026-12-13) were released under the MIT License
+and stay available under it.
