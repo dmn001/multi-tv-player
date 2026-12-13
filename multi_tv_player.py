@@ -333,6 +333,11 @@ GRID_DEINTERLACE = os.environ.get("MTV_GRID_DEINTERLACE", "1") != "0"   # 0: dei
 GRID_SUBS = os.environ.get("MTV_GRID_SUBS", "1") != "0"   # 0: subtitles hidden in grids of more than 4 (shown in 1x1)
 GUIDE_BG_ALPHA = int(os.environ.get("MTV_GUIDE_BG_ALPHA", "180"))   # grid guide background: 0 (clear, outlined text) - 255
 FS_GUIDE_BG_ALPHA = 180                                              # 1x1 keeps the dark box
+# Steam Deck / Steam Machine (gamescope). There, pausing the window's updates during a grid <-> full screen switch
+# left one patch of the window - the top-left grid screen's spot - un-refreshed: a piece of the guide missing, or
+# stuck on screen after it faded (user + gamescope screenshots 2026-12-13). The switch skips that pause there, and
+# the guide appears / disappears without fading (mid-fade that patch still lagged a step behind the rest).
+UNDER_GAMESCOPE = os.environ.get("XDG_CURRENT_DESKTOP", "").lower() == "gamescope"
 GUIDE_FONT_SCALE = float(os.environ.get("MTV_GUIDE_FONT_SCALE", "1.0"))   # guide text size (2.0 on a Steam Deck)
 GUIDE_COMPACT = os.environ.get("MTV_GUIDE_COMPACT") == "1"   # grid guide: one line each, cut off with "..." (small screens)
 GUIDE_FS_SCALE = 1.0 + (GUIDE_FONT_SCALE - 1.0) * 0.6        # full screen has room, so it grows less
@@ -1073,7 +1078,8 @@ class EPGOverlay(QWidget):
         self.hide()
         
         self.opacity_effect = QGraphicsOpacityEffect(self)
-        self.setGraphicsEffect(self.opacity_effect)
+        if not UNDER_GAMESCOPE:         # gamescope: no fade, painted directly (see UNDER_GAMESCOPE)
+            self.setGraphicsEffect(self.opacity_effect)
         self.opacity_effect.setOpacity(0.0)
         
         self.anim = QPropertyAnimation(self.opacity_effect, b"opacity")
@@ -1082,15 +1088,23 @@ class EPGOverlay(QWidget):
     def windowOpacity(self):
         return self.opacity_effect.opacity()
 
-    def resizeEvent(self, event):
-        # The opacity effect keeps a picture of the guide at its old size. After any resize - grid <-> full screen,
-        # or a channel switch where the new programme's text is taller / shorter - that stale picture showed for
-        # ~0.5 s, clipped (the Deck: left third missing). Turning the effect off and on drops it.
-        super().resizeEvent(event)
+    def _drop_effect_cache(self):
         eff = getattr(self, 'opacity_effect', None)
         if eff is not None:
             eff.setEnabled(False)
             eff.setEnabled(True)
+        self.update()
+
+    def resizeEvent(self, event):
+        # The opacity effect keeps a picture of the guide at its old size; after a resize (grid <-> full screen, a
+        # taller / shorter programme text) that stale picture showed clipped. Turning the effect off and on drops it.
+        super().resizeEvent(event)
+        self._drop_effect_cache()
+
+    def moveEvent(self, event):
+        # Moves too (full screen Up / Down shows the next screen, whose guide was last placed for the grid).
+        super().moveEvent(event)
+        self._drop_effect_cache()
         
     def update_fonts(self, is_single_fs):
         """Width and text sizes for grid / full screen. MTV_GUIDE_FONT_SCALE enlarges the text and
@@ -1200,6 +1214,10 @@ class EPGOverlay(QWidget):
         self.show()
         self.raise_()
         
+        if UNDER_GAMESCOPE:
+            self.anim.stop()
+            self.opacity_effect.setOpacity(1.0)
+            return
         if self.windowOpacity() < 1.0 and not is_fading_in:
             self.anim.stop()
             self.anim.setStartValue(self.windowOpacity())
@@ -1207,6 +1225,11 @@ class EPGOverlay(QWidget):
             self.anim.start()
 
     def fade_out(self):
+        if UNDER_GAMESCOPE:
+            self.anim.stop()
+            self.opacity_effect.setOpacity(0.0)
+            self.hide()
+            return
         is_fading_out = self.anim.state() == QPropertyAnimation.Running and self.anim.endValue() == 0.0
         if self.windowOpacity() > 0.0 and not is_fading_out:
             self.anim.stop()
@@ -2161,7 +2184,8 @@ class MultiPlayerApp(QMainWindow):
     def toggle_single_fullscreen(self, index):
         if getattr(self, 'pad_hl', None) is not None:
             self.pad_hl.hide()          # controller frame: gone at once (it lingered through the switch)
-        self.setUpdatesEnabled(False)
+        if not UNDER_GAMESCOPE:             # (see UNDER_GAMESCOPE)
+            self.setUpdatesEnabled(False)
         
         if self.single_fs_active and self.single_fs_index == index:
             # Restore grid
@@ -2214,7 +2238,8 @@ class MultiPlayerApp(QMainWindow):
                 
             self.update_window_state()
             
-        self.setUpdatesEnabled(True)
+        if not UNDER_GAMESCOPE:
+            self.setUpdatesEnabled(True)
         self._update_background_unload()
 
     def _update_background_unload(self):
