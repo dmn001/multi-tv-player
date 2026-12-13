@@ -155,6 +155,9 @@ each for the title, description and what's next, cut off with "..."), `MTV_GUIDE
 0 = clear with outlined text, default 180), `MTV_GRID_SUBS=0` (no subtitles in grids of more than 4; 1x1 still
 shows them). Y on the controller hides the guide.
 
+On a Steam Deck, tap a screen in the grid to watch it full screen; B goes back to the grid. Under gamescope the
+guide appears and disappears without fading (the fade left a stale strip of it on screen there).
+
 Tested on a Steam Machine (4K TV) and a Steam Deck: a 3x3 grid of HD channels at full frame rate.
 
 `QT_XCB_GL_INTEGRATION=xcb_egl` lets mpv keep VA-API frames on the GPU (decoder `vaapi`, not `vaapi-copy`): on the

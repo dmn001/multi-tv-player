@@ -338,6 +338,9 @@ FS_GUIDE_BG_ALPHA = 180                                              # 1x1 keeps
 # stuck on screen after it faded (user + gamescope screenshots 2026-12-13). The switch skips that pause there, and
 # the guide appears / disappears without fading (mid-fade that patch still lagged a step behind the rest).
 UNDER_GAMESCOPE = os.environ.get("XDG_CURRENT_DESKTOP", "").lower() == "gamescope"
+# Steam Deck (Steam sets SteamDeck=1): a tap on a grid screen opens it full screen at once (user: the select / unmute
+# tap left the guide in the way); B goes back to the grid.
+STEAM_DECK = os.environ.get("SteamDeck") == "1"
 GUIDE_FONT_SCALE = float(os.environ.get("MTV_GUIDE_FONT_SCALE", "1.0"))   # guide text size (2.0 on a Steam Deck)
 GUIDE_COMPACT = os.environ.get("MTV_GUIDE_COMPACT") == "1"   # grid guide: one line each, cut off with "..." (small screens)
 GUIDE_FS_SCALE = 1.0 + (GUIDE_FONT_SCALE - 1.0) * 0.6        # full screen has room, so it grows less
@@ -1739,6 +1742,11 @@ class MultiPlayerApp(QMainWindow):
                 if event.button() == Qt.LeftButton:
                     if getattr(self, '_ignore_next_release', False):
                         self._ignore_next_release = False
+                        return super().eventFilter(obj, event)
+
+                    if STEAM_DECK and not getattr(self, 'single_fs_active', False) and len(self.videos) > 1:
+                        self.pad_sel = index             # (see STEAM_DECK) tap = this screen full screen
+                        self.toggle_single_fullscreen(index)
                         return super().eventFilter(obj, event)
                         
                     if hasattr(self, '_single_click_timer') and self._single_click_timer.isActive():
