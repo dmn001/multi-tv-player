@@ -1358,6 +1358,10 @@ class MultiPlayerApp(QMainWindow):
         self.single_fs_active = False
         self.single_fs_index = -1
 
+        self._inhibit_bus_name = None
+        self._inhibit_iface = None
+        self._start_keep_awake()
+
         self.config = config
         wanted = {n for g in self.config['stream_groups'].values() for n in g}
         for attempt in range(4):
@@ -2378,7 +2382,59 @@ class MultiPlayerApp(QMainWindow):
             with ThreadPoolExecutor(max_workers=len(players_to_release)) as pool:
                 list(pool.map(_stop_and_release, players_to_release))
 
+    def _start_keep_awake(self):
+        """Prevent the display from dimming or sleeping while live TV is open."""
+        if sys.platform == 'win32':
+            try:
+                import ctypes
+                # ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
+                ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | 0x00000001 | 0x00000002)
+            except Exception as e:
+                print(f"Keep-awake (Windows) failed: {e}")
+        elif sys.platform.startswith('linux'):
+            try:
+                from PySide6.QtDBus import QDBusConnection, QDBusInterface, QDBusMessage
+                bus_name = "mtv_inhibit"
+                bus = QDBusConnection.connectToBus(QDBusConnection.SessionBus, bus_name)
+                if bus.isConnected():
+                    iface = QDBusInterface(
+                        "org.freedesktop.ScreenSaver",
+                        "/org/freedesktop/ScreenSaver",
+                        "org.freedesktop.ScreenSaver",
+                        bus,
+                    )
+                    if iface.isValid():
+                        reply = iface.call("Inhibit", "Multi TV Player", "Playing live TV")
+                        if reply.type() == QDBusMessage.ReplyMessage and reply.arguments():
+                            self._inhibit_bus_name = bus_name
+                            self._inhibit_iface = iface
+                            print(f"Keep-awake: org.freedesktop.ScreenSaver inhibited (cookie {reply.arguments()[0]})")
+                        else:
+                            print(f"Keep-awake: ScreenSaver.Inhibit failed: {reply.errorMessage()}")
+                            QDBusConnection.disconnectFromBus(bus_name)
+                    else:
+                        QDBusConnection.disconnectFromBus(bus_name)
+            except Exception as e:
+                print(f"Keep-awake (D-Bus) failed: {e}")
+
+    def _stop_keep_awake(self):
+        if sys.platform == 'win32':
+            try:
+                import ctypes
+                ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)  # ES_CONTINUOUS
+            except Exception:
+                pass
+        elif self._inhibit_bus_name:
+            try:
+                from PySide6.QtDBus import QDBusConnection
+                self._inhibit_iface = None
+                QDBusConnection.disconnectFromBus(self._inhibit_bus_name)
+            except Exception:
+                pass
+            self._inhibit_bus_name = None
+
     def closeEvent(self, event):
+        self._stop_keep_awake()
         # Stop timers and hide all top-level overlays before hiding the main
         # window so nothing lingers on screen while the players shut down.
         self.hover_timer.stop()
