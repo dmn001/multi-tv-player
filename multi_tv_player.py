@@ -1,5 +1,6 @@
 import sys
 import os
+import json
 import math
 import time
 import threading
@@ -45,6 +46,26 @@ def load_config(config_filename="config.yaml", example_config_filename="example_
             return yaml.safe_load(f)
     else:
         raise FileNotFoundError(f"Neither {config_filename} nor {example_config_filename} found.")
+
+
+# Choices made in the controller menu (they win over config.yaml). Outside the program folder, so updates keep them.
+SETTINGS_FILE = Path.home() / ".config" / "multi-tv-player.json"
+
+def load_settings():
+    try:
+        data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+def save_setting(key, value):
+    data = load_settings()
+    data[key] = value
+    try:
+        SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        SETTINGS_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    except OSError as e:
+        print(f"Settings not saved: {e}")
 
 
 class OutlinedLabel(QLabel):
@@ -128,7 +149,7 @@ class ChannelOverlay(QWidget):
                 background-color: transparent;
                 color: #f7d04f;
                 font-family: 'Arial Rounded MT Bold', 'Helvetica Rounded', 'Arial Black', sans-serif;
-                font-size: 43px;
+                font-size: 38px;
                 font-weight: bold;
             }
         """)
@@ -164,7 +185,7 @@ class ChannelOverlay(QWidget):
     def update_position(self):
         if not self.target_widget.isVisible() or self.target_widget.width() == 0:
             return
-        self.move(0, 0)                                  # number in the tile's top-left corner
+        self.move(0, CHANNEL_TOP)                        # tile's top-left, below the Deck's FPS counter
 
     def show_number(self):
         if hasattr(self, 'real_channel_number') and self.real_channel_number:
@@ -241,7 +262,7 @@ class MuteOverlay(ChannelOverlay):
         if not hasattr(self, 'target_widget') or not self.target_widget.isVisible() or self.target_widget.width() == 0:
             return
             
-        self.move(0, 0)                                  # the tile's top-left corner
+        self.move(0, CHANNEL_TOP)                        # tile's top-left, below the Deck's FPS counter
 
 
 def fast_start():
@@ -341,10 +362,14 @@ UNDER_GAMESCOPE = os.environ.get("XDG_CURRENT_DESKTOP", "").lower() == "gamescop
 # Steam Deck (Steam sets SteamDeck=1): a tap on a grid screen opens it full screen at once (user: the select / unmute
 # tap left the guide in the way); B goes back to the grid.
 STEAM_DECK = os.environ.get("SteamDeck") == "1"
+# Steam Deck: Steam's top-left FPS counter sits over the channel number / MUTE-SUB text, so start below it.
+CHANNEL_TOP = int(os.environ.get("MTV_CHANNEL_TOP", "46")) if STEAM_DECK else 0
 GUIDE_FONT_SCALE = float(os.environ.get("MTV_GUIDE_FONT_SCALE", "1.0"))   # guide text size (2.0 on a Steam Deck)
 GUIDE_COMPACT = os.environ.get("MTV_GUIDE_COMPACT") == "1"   # grid guide: one line each, cut off with "..." (small screens)
 GUIDE_FS_SCALE = 1.0 + (GUIDE_FONT_SCALE - 1.0) * 0.6        # full screen has room, so it grows less
-FS_GUIDE_SIDE = 170        # px kept free either side of the full-screen guide (more when the clock is on)
+GUIDE_FS_WIDTH = 0.77      # 1.38: full-screen guide centred at ~77% of the width (as the Live TV app)
+GUIDE_GRID_WIDTH = 0.70    # grid guide ~70% of a tile (3x3); 2x2 and 1x1 keep the 600 px cap
+GUIDE_UNDER_CLOCK_GAP = 4  # px between the clock and the guide when the guide sits below it
 DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
 
@@ -481,6 +506,106 @@ class ChannelPicker(QWidget):
                        p.fontMetrics().elidedText(model.item(r).text(), Qt.ElideRight, box.width() - 28))
 
 
+class PadMenu(QWidget):
+    """Controller menu (Start, or the bar's ☰ button), with the Live TV app's rows. Up / down = row, left / right =
+    choice, A = use it, B / Start = close. Yellow = the current setting, blue = where you are."""
+    ROW_H = 78
+
+    def __init__(self, master_app):
+        super().__init__(master_app)                     # a child of the main window, over every screen
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
+        self.master_app = master_app
+        self.row = 0
+        self.col = 0
+        self.hide()
+
+    def rows(self):
+        """(title, choices, current choice or -1, action(choice))"""
+        m = self.master_app
+        one = m.single_fs_active or len(m.players) == 1
+        muted = [bool(getattr(o, 'desired_mute', True)) for o in m.overlays]
+        if one:
+            i = m.pad_target()
+            sound = ("SOUND", ["On", "Mute"], 1 if not (0 <= i < len(muted)) or muted[i] else 0,
+                     lambda c: m.mute_all() if c else m.mute_only(m.pad_target()))
+        else:
+            on = muted.count(False)
+            sound = ("SOUND", ["Selected screen", "All", "Mute all"],
+                     2 if on == 0 else 1 if on == len(muted) else 0,
+                     lambda c: (lambda: m.mute_only(m.pad_target()), m.unmute_all, m.mute_all)[c]())
+        return [
+            ("LAYOUT", m.all_groups_labels, m.current_group_index, m.pad_switch_group),
+            sound,
+            ("SUBTITLES", ["On", "Off"], 0 if any(o.sub_state for o in m.overlays) else 1,
+             lambda c: m.subs_all_off() if c else m.subs_all_on()),
+            ("GUIDE", ["Auto", "Always"], 1 if m.epg_mode == 'locked' else 0,
+             lambda c: m.toggle_epg() if (m.epg_mode == 'locked') != bool(c) else None),
+            ("CLOCK  (full screen)", ["On", "Off"], 0 if m.show_clock else 1, lambda c: m.set_show_clock(c == 0)),
+            ("CHANNELS", ["Channel list..."], -1, lambda c: m.open_picker()),
+        ]
+
+    def open(self):
+        self.row = 0
+        self.col = self.rows()[0][2]
+        m = self.master_app
+        self.resize(min(900, m.width() - 40), 64 + len(self.rows()) * self.ROW_H + 10)
+        self.move((m.width() - self.width()) // 2, max(0, (m.height() - self.height()) // 2))
+        self.show()
+        self.raise_()
+        self.update()
+
+    def key(self, name):
+        rows = self.rows()
+        if name in ("up", "down"):
+            self.row = (self.row + (-1 if name == "up" else 1)) % len(rows)
+            self.col = max(0, rows[self.row][2])         # start on the current setting
+        elif name in ("left", "right"):
+            self.col = (self.col + (-1 if name == "left" else 1)) % len(rows[self.row][1])
+        elif name == "a":
+            if rows[self.row][0] == "CHANNELS":
+                self.hide()
+            rows[self.row][3](self.col)
+            if self.isVisible():
+                self.raise_()                            # a new layout's screens would cover it
+        elif name in ("b", "back", "start"):
+            self.hide()
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(15, 15, 20, 235))
+        p.drawRoundedRect(self.rect(), 14, 14)
+        f = QFont()
+        f.setBold(True)
+        f.setPixelSize(24)
+        p.setFont(f)
+        p.setPen(QColor(170, 170, 170))
+        head = QRect(24, 10, self.width() - 48, 40)
+        p.drawText(head, Qt.AlignLeft | Qt.AlignVCenter, "Menu")
+        p.drawText(head, Qt.AlignRight | Qt.AlignVCenter, "A = select    B = close")
+        for r, (title, choices, cur, _action) in enumerate(self.rows()):
+            y = 58 + r * self.ROW_H
+            f.setPixelSize(17)
+            p.setFont(f)
+            p.setPen(QColor(0x9A, 0xA4, 0xAE))
+            p.drawText(QRect(24, y, self.width() - 48, 24), Qt.AlignLeft | Qt.AlignVCenter, title)
+            f.setPixelSize(23)
+            p.setFont(f)
+            x = 20
+            for c, label in enumerate(choices):
+                box = QRect(x, y + 26, p.fontMetrics().horizontalAdvance(label) + 36, 42)
+                focus = r == self.row and c == self.col
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(0x2A, 0x9B, 0xF0, 200) if focus else QColor(60, 60, 68, 220))
+                p.drawRoundedRect(box, 8, 8)
+                p.setPen(QColor(0xF7, 0xD0, 0x4F) if c == cur else QColor(235, 235, 235))
+                p.drawText(box, Qt.AlignCenter, label)
+                x += box.width() + 10
+
+
 class PadHighlight(QWidget):
     """Controller selection: a blue frame around the selected tile (a child of the main window, so it is
     drawn over the video by Qt itself). Fades away a few seconds after the last controller press."""
@@ -557,6 +682,10 @@ class OverlayControls(QWidget):
         self.next_btn.setStyleSheet(btn_style)
         self.next_btn.clicked.connect(self.on_next_channel_clicked)
         
+        self.menu_btn = QPushButton("☰ Menu")           # TV mode: the controller menu
+        self.menu_btn.setStyleSheet(btn_style)
+        self.menu_btn.clicked.connect(lambda: self.master_app.open_pad_menu())
+
         # Add channel dropdown
         self.channel_dropdown = QComboBox()
         self.channel_dropdown.wheelEvent = lambda event: event.ignore()
@@ -607,6 +736,8 @@ class OverlayControls(QWidget):
         layout.addWidget(self.channel_dropdown)
         layout.addWidget(self.prev_btn)
         layout.addWidget(self.next_btn)
+        layout.addWidget(self.menu_btn)
+        self.menu_btn.setVisible(os.environ.get("MTV_TV_MODE") == "1")
         if os.environ.get("MTV_TV_MODE") == "1":
             self.scr_btn.setVisible(False)       # TV: no use for a screenshot button
         
@@ -1116,10 +1247,13 @@ class EPGOverlay(QWidget):
         s = GUIDE_FS_SCALE if is_single_fs else GUIDE_FONT_SCALE
         w = self.target_widget.width() if hasattr(self, 'target_widget') else 1920
         if is_single_fs:
-            # Full screen: use the width, leaving room either side for the channel number in the top-left corner
-            width, sizes = max(900, w - 2 * FS_GUIDE_SIDE), (25, 19, 19)
+            # Full screen: centred, ~77% of the width - clears the channel number on both sides
+            width, sizes = max(200, min(w - 8, round(w * GUIDE_FS_WIDTH))), (25, 19, 19)
+        elif STEAM_DECK:
+            # Steam Deck grid: keep the width it had (its 2x guide text needs it)
+            width, sizes = min(600, max(200, w - 8)), (15, 13, 13)
         else:
-            width, sizes = min(600, max(200, w - 8)), (15, 13, 13)    # never wider than its screen
+            width, sizes = min(600, max(200, min(w - 8, round(w * GUIDE_GRID_WIDTH)))), (15, 13, 13)
         key = (is_single_fs, width)
         if key == getattr(self, '_font_key', None):
             return False
@@ -1149,7 +1283,23 @@ class EPGOverlay(QWidget):
             self.layout.invalidate()
             h = self.layout.heightForWidth(self.width()) if self.layout.hasHeightForWidth() else self.layout.sizeHint().height()
             self.setFixedHeight(h)          # (resizeEvent drops the opacity effect's stale picture)
-        self.move((rect.width() - self.width()) // 2, 0)
+        # Clock on: sit below it (as the TV app does), the clock's line is the sync dot's line. Clock off: top.
+        top = 0
+        if self._under_clock(is_fs):
+            scale = min(max(1.0, rect.height() / 360.0), 1.6)
+            top = 8 + int(14 * scale) + 16 + GUIDE_UNDER_CLOCK_GAP
+        self.move((rect.width() - self.width()) // 2, top)
+
+    def _under_clock(self, is_fs):
+        """True when the top-right clock is shown on this screen (full screen, or a 1x1 group)."""
+        m = self.master_app
+        if not getattr(m, 'show_clock', False):
+            return False
+        videos = getattr(m, 'videos', [])
+        if is_fs:
+            idx = getattr(m, 'single_fs_index', -1)
+            return 0 <= idx < len(videos) and videos[idx] is self.target_widget
+        return len(videos) == 1 and videos[0] is self.target_widget
         
     def hide_instantly(self):
         self.anim.stop()
@@ -1393,11 +1543,8 @@ class MultiPlayerApp(QMainWindow):
         # Background unloading: after watching one channel full screen for a while,
         # stop the hidden players so they stop using bandwidth, tuners, CPU and battery (default 5 minutes; 1 on a Steam Deck via run_steamos.sh).
         # Set background_unload_minutes in the config to change the delay (0 = never).
-        # Full-screen clock (fades with the guide): on unless the config says show_clock: false
-        self.show_clock = bool(self.config.get('show_clock', True))
-        global FS_GUIDE_SIDE
-        if self.show_clock:
-            FS_GUIDE_SIDE = 470    # room for the date and time beside the full-screen guide
+        # Full-screen clock (fades with the guide): the controller menu's choice, else show_clock in the config, else on
+        self.show_clock = bool(load_settings().get('show_clock', self.config.get('show_clock', True)))
         self.bg_unload_delay_ms = int(float(self.config.get('background_unload_minutes', os.environ.get('MTV_BG_UNLOAD_MINUTES', 5))) * 60 * 1000)
         self.bg_unloaded = set()
         self.bg_unload_timer = QTimer(self)
@@ -1436,7 +1583,7 @@ class MultiPlayerApp(QMainWindow):
 
         # Game controller (Linux / Steam Machine; see gamepad.py). D-pad picks a screen (its sound on),
         # A = full screen / back, B = back, D-pad in full screen = surf, X = subtitles, Y = guide,
-        # LB / RB = channel group, Start = mute all / unmute, View = the screen's bottom bar (left/right + A).
+        # LB / RB = channel group, Start = menu (sound, clock...), View = the screen's bottom bar (left/right + A).
         # Hold B (1.5 s) = quit (or Steam button -> Exit game).
         self.sync_badges = {}
         self.sync_timer = QTimer(self)
@@ -2033,7 +2180,45 @@ class MultiPlayerApp(QMainWindow):
                 self.fs_grid_direction_up = True
                 self.update_window_state()
 
+    def pad_target(self):
+        """The screen the controller acts on: the full-screen one, else the selected one."""
+        return self.single_fs_index if self.single_fs_active else min(self.pad_sel, len(self.overlays) - 1)
+
+    def pad_switch_group(self, group_index):
+        self.switch_group(group_index)
+        self.pad_sel = 0
+
+    def set_show_clock(self, on):
+        """Full-screen clock on / off from the menu: remembered, and the guide moves to suit."""
+        self.show_clock = bool(on)
+        save_setting('show_clock', self.show_clock)
+        if not on and hasattr(self, 'clock') and shiboken6.isValid(self.clock):
+            self.clock.hide()
+        for o in self.epg_overlays:
+            o.update_position()
+        self.pad_flash_guide()                           # the clock shows with the guide: see the result now
+
+    def open_picker(self, overlay=None):
+        if overlay is None:
+            idx = self.pad_target()
+            if not (0 <= idx < len(self.overlays)):
+                return
+            overlay = self.overlays[idx]
+        if not hasattr(self, 'picker'):
+            self.picker = ChannelPicker(self)
+        self.picker.open(overlay)
+
+    def open_pad_menu(self):
+        self.close_pad_bar()
+        if not hasattr(self, 'pad_menu'):
+            self.pad_menu = PadMenu(self)
+        self.pad_menu.open()
+
     def on_gamepad(self, name):
+        menu = getattr(self, 'pad_menu', None)
+        if menu is not None and menu.isVisible() and name not in ("stats", "quit"):
+            menu.key(name)
+            return
         if (name in ("up", "down", "left", "right", "a") and not getattr(self, '_guides_dismissed', False)
                 and os.environ.get("MTV_TV_MODE") == "1"):
             # Launch shows every guide; the first selection fades them all (like the PC after a click).
@@ -2054,7 +2239,7 @@ class MultiPlayerApp(QMainWindow):
 
     def _pad_bar_buttons(self):
         o = self.pad_bar
-        return [b for b in (o.mute_btn, o.sub_btn, o.fs_btn, o.rand_btn, o.channel_dropdown, o.prev_btn, o.next_btn)
+        return [b for b in (o.mute_btn, o.sub_btn, o.fs_btn, o.rand_btn, o.channel_dropdown, o.prev_btn, o.next_btn, o.menu_btn)
                 if b.isVisible()]
 
     def _pad_bar_paint(self):
@@ -2092,7 +2277,7 @@ class MultiPlayerApp(QMainWindow):
         if o is None:
             return
         self.pad_bar = None
-        for b in (o.mute_btn, o.sub_btn, o.fs_btn, o.rand_btn, o.channel_dropdown, o.prev_btn, o.next_btn):
+        for b in (o.mute_btn, o.sub_btn, o.fs_btn, o.rand_btn, o.channel_dropdown, o.prev_btn, o.next_btn, o.menu_btn):
             if getattr(b, '_base_style', None) is not None:
                 b.setStyleSheet(b._base_style)
         o.fade_out()
@@ -2113,9 +2298,7 @@ class MultiPlayerApp(QMainWindow):
                 if isinstance(target, QComboBox):          # the channel box: open the controller channel list
                     o = self.pad_bar
                     self.close_pad_bar()
-                    if not hasattr(self, 'picker'):
-                        self.picker = ChannelPicker(self)
-                    self.picker.open(o)
+                    self.open_picker(o)
                     return
                 if target is not None:
                     target.click()
@@ -2182,7 +2365,7 @@ class MultiPlayerApp(QMainWindow):
             self.switch_group((self.current_group_index + (1 if name == "rb" else -1)) % groups)
             self.pad_sel = 0
         elif name == "start":
-            self.handle_mute_toggle()
+            self.open_pad_menu()
 
     def handle_escape(self):
         # Esc steps back one level: single channel -> grid, full-screen grid -> window

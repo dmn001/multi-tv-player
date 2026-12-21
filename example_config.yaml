@@ -2,6 +2,9 @@
 
 playlist_url: "http://192.168.1.73:9981/playlist"
 
+# Date and time in full screen (true = on). When false the guide moves up into its place.
+show_clock: true
+
 stream_groups:
   3x3: ['101', '102', '103', '104', '105', '204', '203', '107', '106']
   2x2: ['101', '102', '103', '104']

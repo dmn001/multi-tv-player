@@ -19,7 +19,16 @@ fi
 echo "screen height ${H:-?} -> UI scale $SCALE, guide text $GUIDE" >> "$LOG"
 
 cd "$HERE" || exit 1
-exec /usr/bin/distrobox enter livetv -- env MTV_TV_MODE=1 PYTHONUNBUFFERED=1 \
+# If Steam force-closed the player last time, Podman can still think the container's disk is mounted and refuses the
+# first start ("creating temporary passwd file ... no such file"). That failed start clears it, so just try again.
+for try in 1 2 3; do
+before=$(wc -l < "$LOG")
+/usr/bin/distrobox enter livetv -- env MTV_TV_MODE=1 PYTHONUNBUFFERED=1 \
      QT_QPA_PLATFORM=xcb QT_XCB_GL_INTEGRATION=xcb_egl QT_SCALE_FACTOR="$SCALE" \
      MTV_GUIDE_FONT_SCALE="$GUIDE" MTV_GRID_SUBS="$GSUBS" MTV_BG_UNLOAD_MINUTES="$BGMIN" MTV_GRID_DEINTERLACE="$GDEINT" DISPLAY="$DISPLAY" \
      python multi_tv_player.py >> "$LOG" 2>&1
+tail -n +$((before + 1)) "$LOG" | grep -q "unable to start container" || break
+echo "container didn't start (try $try), trying again" >> "$LOG"
+done
+# Player closed: stop the container too. Left running, Steam thinks the game is still open and won't start it again.
+podman stop -t 2 livetv >> "$LOG" 2>&1

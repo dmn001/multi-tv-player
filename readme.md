@@ -14,8 +14,8 @@ A multi-view player for **Tvheadend**: watch up to 9 live channels at once in a 
 
 * **Dynamic Grid Layout:** Play multiple streams simultaneously in customizable grid layouts (e.g., 2x2, 3x3) defined via your configuration file.
 * **Live Catch-up:** Every screen stays about 0.3 s behind live. A screen that falls behind plays slightly faster (or skips ahead within its buffer) until it's back, shown by a yellow, then green, dot in its corner.
-* **Full-screen Clock:** In full screen, the date and time ("Saturday 2026-12-12 02:34:58") appear top right and fade with the guide. The time comes from Google's time servers (NTP), so it is right even if the computer's clock is not. Turn it off with `show_clock: false` in the config.
-* **Live EPG Overlays:** Each screen shows its programme guide at the top: a progress bar with the start/end time and time left, the programme name, its description and what's next. `E` (or Y on a controller) hides it.
+* **Full-screen Clock:** In full screen, the date and time ("Saturday 2026-12-12 02:34:58") appear top right and fade with the guide. The time comes from Google's time servers (NTP), so it is right even if the computer's clock is not. Turn it off in the controller menu (remembered in `~/.config/multi-tv-player.json`) or with `show_clock: false` in the config; with the clock off the guide moves up.
+* **Live EPG Overlays:** Each screen shows its programme guide at the top: a progress bar with the start/end time and time left, the programme name, its description and what's next. `E` (or Y on a controller) hides it. The guide is centred and narrower (about 77% of the width in full screen, 70% of a 3x3 tile on PC / Steam Machine) and clears the smaller yellow channel number at the top left. On a Steam Deck the grid guide keeps its old width (its 2x text needs it).
 * **Single-Fullscreen & Scroll Surfing:** Double-click any channel in the grid to isolate it in full-screen. While in full-screen, **use your mouse scroll wheel** to surf up and down through the channels. Double-click again to return to the grid.
 * **Muted on Launch:** All channels start muted; click one (or press its number) to hear it.
 * **Instant Click-to-Mute:** Single-click any video to instantly toggle its audio (and mute all other streams). A clear "VOL" or "MUTE" indicator will flash to confirm your action. 
@@ -132,8 +132,8 @@ green for 2 s. Streams are analysed for 1 s instead of ffmpeg's 5 s before playi
 | B (hold 1.5 s = quit) | - | Back to the grid |
 | X / Y | Subtitles / guide | Subtitles / guide |
 | LB / RB | Previous / next channel group | Previous / next channel group |
-| Start | Mute / unmute all | Mute / unmute all |
-| View | The screen's bottom bar: left / right to pick, A to press (the channel box opens a channel list) | Same |
+| Start (☰) | Menu: layout, sound, subtitles, guide, clock on / off, channel list | Same |
+| View | The screen's bottom bar: left / right to pick, A to press (the channel box opens a channel list, ☰ the menu) | Same |
 
 **SteamOS (Steam Deck / Steam Machine), one command:** from Desktop Mode (or over SSH), in this folder:
 
@@ -156,7 +156,8 @@ each for the title, description and what's next, cut off with "..."), `MTV_GUIDE
 shows them). Y on the controller hides the guide.
 
 On a Steam Deck, tap a screen in the grid to watch it full screen; B goes back to the grid. Under gamescope the
-guide appears and disappears without fading (the fade left a stale strip of it on screen there).
+guide appears and disappears without fading (the fade left a stale strip of it on screen there). The yellow channel
+number (and MUTE / SUB text) starts below Steam's top-left FPS counter: `MTV_CHANNEL_TOP` (default 46 px on a Deck).
 
 Tested on a Steam Machine (4K TV) and a Steam Deck: a 3x3 grid of HD channels at full frame rate.
 
@@ -167,7 +168,8 @@ Settings (environment): `MTV_CATCHUP_TARGET` (0.3), `MTV_CATCHUP_JUMP` (0.8), `M
 `MTV_CATCHUP=0` (off), `MTV_MPV_ANALYZE` (1.0 s), `MTV_MPV_HWDEC` (auto-safe), `MTV_PAD_HIGHLIGHT_MS` (6000),
 `MTV_CACHE_MS` (1000), `MTV_STALL_S` (8, reconnect after this long without new video), `MTV_BG_UNLOAD_MINUTES` (5,
 background unloading when the config doesn't set it), `MTV_MPV_DEINTERLACE` (auto; `no` = off),
-`MTV_GRID_DEINTERLACE=0` (deinterlace only the 1x1 screen: less CPU and VRAM).
+`MTV_GRID_DEINTERLACE=0` (deinterlace only the 1x1 screen: less CPU and VRAM), `MTV_CHANNEL_TOP` (px below the
+top of the screen for the yellow channel number / text; 46 on a Steam Deck to clear the FPS counter).
 
 ---
 
