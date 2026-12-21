@@ -129,7 +129,7 @@ green for 2 s. Streams are analysed for 1 s instead of ffmpeg's 5 s before playi
 |---|---|---|
 | D-pad / left stick | Move the blue selection (its sound plays) | Up / right = next channel, down / left = previous |
 | A | Full screen | Back to the grid |
-| B (hold 1.5 s = quit) | - | Back to the grid |
+| B | Press twice to quit | Back to the grid |
 | X / Y | Subtitles / guide | Subtitles / guide |
 | LB / RB | Previous / next channel group | Previous / next channel group |
 | Start (☰) | Menu: layout, sound, subtitles, guide, clock on / off, channel list | Same |

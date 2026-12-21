@@ -606,6 +606,36 @@ class PadMenu(QWidget):
                 x += box.width() + 10
 
 
+class PadToast(QWidget):
+    """A short message at the bottom of the window ("Press B again to quit")."""
+    def __init__(self, parent, text):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
+        self.text = text
+        self.resize(460, 64)
+        self.hide()
+
+    def popup(self):
+        w = self.parentWidget()
+        self.move((w.width() - self.width()) // 2, w.height() - self.height() - 70)
+        self.show()
+        self.raise_()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(15, 15, 20, 235))
+        p.drawRoundedRect(self.rect(), 14, 14)
+        f = QFont()
+        f.setBold(True)
+        f.setPixelSize(28)
+        p.setFont(f)
+        p.setPen(QColor(255, 255, 255))
+        p.drawText(self.rect(), Qt.AlignCenter, self.text)
+
+
 class PadHighlight(QWidget):
     """Controller selection: a blue frame around the selected tile (a child of the main window, so it is
     drawn over the video by Qt itself). Fades away a few seconds after the last controller press."""
@@ -1584,7 +1614,7 @@ class MultiPlayerApp(QMainWindow):
         # Game controller (Linux / Steam Machine; see gamepad.py). D-pad picks a screen (its sound on),
         # A = full screen / back, B = back, D-pad in full screen = surf, X = subtitles, Y = guide,
         # LB / RB = channel group, Start = menu (sound, clock...), View = the screen's bottom bar (left/right + A).
-        # Hold B (1.5 s) = quit (or Steam button -> Exit game).
+        # B twice in the grid = quit (or Steam button -> Exit game).
         self.sync_badges = {}
         self.sync_timer = QTimer(self)
         self.sync_timer.setInterval(250)
@@ -2180,6 +2210,23 @@ class MultiPlayerApp(QMainWindow):
                 self.fs_grid_direction_up = True
                 self.update_window_state()
 
+    QUIT_AGAIN_MS = 3000
+
+    def pad_quit_press(self):
+        """B with nothing left to go back from: the first press asks, a second one within 3 s quits."""
+        if not hasattr(self, 'quit_toast'):
+            self.quit_toast = PadToast(self, "Press B again to quit")
+            self.quit_timer = QTimer(self)
+            self.quit_timer.setSingleShot(True)
+            self.quit_timer.setInterval(self.QUIT_AGAIN_MS)
+            self.quit_timer.timeout.connect(self.quit_toast.hide)
+        if self.quit_timer.isActive():
+            print("Gamepad: B twice -> quit")
+            self.close()
+            return
+        self.quit_toast.popup()
+        self.quit_timer.start()
+
     def pad_target(self):
         """The screen the controller acts on: the full-screen one, else the selected one."""
         return self.single_fs_index if self.single_fs_active else min(self.pad_sel, len(self.overlays) - 1)
@@ -2215,6 +2262,9 @@ class MultiPlayerApp(QMainWindow):
         self.pad_menu.open()
 
     def on_gamepad(self, name):
+        if name not in ("b", "stats") and hasattr(self, 'quit_timer') and self.quit_timer.isActive():
+            self.quit_timer.stop()                       # any other button: not quitting after all
+            self.quit_toast.hide()
         menu = getattr(self, 'pad_menu', None)
         if menu is not None and menu.isVisible() and name not in ("stats", "quit"):
             menu.key(name)
@@ -2312,8 +2362,8 @@ class MultiPlayerApp(QMainWindow):
         if name == "back":
             self.open_pad_bar()
             return
-        if name == "quit":           # B held 1.5 s: back to Steam
-            print("Gamepad: B held -> quit")
+        if name == "quit":           # test pipe only
+            print("Gamepad: quit")
             self.close()
             return
         if name == "stats":          # diagnostics (test pipe only)
@@ -2356,6 +2406,8 @@ class MultiPlayerApp(QMainWindow):
                 self.mute_only(self.pad_sel)          # the selected screen is the one you hear
             elif name == "a":
                 self.toggle_single_fullscreen(min(self.pad_sel, count - 1))
+            elif name == "b":
+                self.pad_quit_press()
         if name == "x":
             self.handle_sub_toggle()
         elif name == "y":
