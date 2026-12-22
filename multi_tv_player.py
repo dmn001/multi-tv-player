@@ -2216,8 +2216,21 @@ class MultiPlayerApp(QMainWindow):
         return self.single_fs_index if self.single_fs_active else min(self.pad_sel, len(self.overlays) - 1)
 
     def pad_switch_group(self, group_index):
+        """Change layout with the controller. The selection stays on the same channel if the new layout has it."""
+        if group_index == self.current_group_index:
+            return
+        streams, i = self.stream_groups[self.current_group_index], self.pad_target()
+        url = streams[i][1] if 0 <= i < len(streams) else None
         self.switch_group(group_index)
-        self.pad_sel = 0
+        urls = [stream[1] for stream in self.stream_groups[self.current_group_index]]
+        self.pad_sel = urls.index(url) if url in urls else 0
+        QTimer.singleShot(60, self._pad_highlight_moved)     # once the new layout has settled
+
+    def _pad_highlight_moved(self):
+        self.update_pad_highlight()
+        menu = getattr(self, 'pad_menu', None)
+        if menu is not None and menu.isVisible():
+            menu.raise_()                                    # the frame stays behind the menu
 
     def set_show_clock(self, on):
         """Full-screen clock on / off from the menu: remembered, and the guide moves to suit."""
@@ -2398,8 +2411,7 @@ class MultiPlayerApp(QMainWindow):
             self.toggle_epg()
         elif name in ("lb", "rb"):
             groups = len(self.stream_groups)
-            self.switch_group((self.current_group_index + (1 if name == "rb" else -1)) % groups)
-            self.pad_sel = 0
+            self.pad_switch_group((self.current_group_index + (1 if name == "rb" else -1)) % groups)
         elif name == "start":
             self.open_pad_menu()
 
