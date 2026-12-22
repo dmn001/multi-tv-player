@@ -11,6 +11,9 @@ import requests
 import re
 import yaml
 import random
+from urllib.parse import urlsplit
+
+import true_time
 
 PLAYING_EVENT = "playing"     # mpv_backend's only event: first picture after a (re)start
 import shiboken6
@@ -32,20 +35,61 @@ from PySide6.QtGui import (
 )
 
 # --- Configuration Loading Function ---
-def load_config(config_filename="config.yaml", example_config_filename="example_config.yaml"):
-    config_path = Path(config_filename)
-    example_config_path = Path(example_config_filename)
+APP_DIR = Path(__file__).resolve().parent
 
-    if config_path.exists():
-        print(f"Loading configuration from {config_filename}")
-        with open(config_path, 'r') as f:
-            return yaml.safe_load(f)
-    elif example_config_path.exists():
-        print(f"Loading configuration from {example_config_filename} (rename it to {config_filename} for custom settings)")
-        with open(example_config_path, 'r') as f:
-            return yaml.safe_load(f)
+def find_file(name):
+    """A file in the current folder, else next to this program (so it can be started from anywhere), else None."""
+    for path in (Path(name), APP_DIR / name):
+        if path.exists():
+            return path
+    return None
+
+
+def load_config(config_filename="config.yaml", example_config_filename="example_config.yaml"):
+    path = find_file(config_filename)
+    if path is not None:
+        print(f"Loading configuration from {path}")
     else:
-        raise FileNotFoundError(f"Neither {config_filename} nor {example_config_filename} found.")
+        path = find_file(example_config_filename)
+        if path is None:
+            raise FileNotFoundError(f"Neither {config_filename} nor {example_config_filename} found.")
+        print(f"Loading configuration from {path} (rename it to {config_filename} for custom settings)")
+    with open(path, 'r', encoding='utf-8') as f:
+        config = yaml.safe_load(f)
+    if not isinstance(config, dict) or not config.get('playlist_url') or not config.get('stream_groups'):
+        raise ValueError(f"{path} needs playlist_url and stream_groups")
+    # Channel numbers may be written with or without quotes
+    config['stream_groups'] = {str(label): [str(n) for n in (group or [])]
+                               for label, group in config['stream_groups'].items()}
+    return config
+
+
+def fetch_channels(url, timeout=(3, 10)):
+    """The playlist's channels as {number: (name, stream url)}; empty if the server can't be reached."""
+    try:
+        response = requests.get(url, timeout=timeout)
+        response.raise_for_status()
+        lines = response.text.splitlines()
+    except requests.RequestException as e:
+        print(f"Error fetching playlist: {e}")
+        return {}
+    channels = {}
+    for i in range(len(lines) - 1):
+        line = lines[i].strip()
+        if line.startswith('#EXTINF'):
+            name_match = line.split(',', 1)
+            channel_name = name_match[1].strip() if len(name_match) > 1 else f"Unknown_{i}"
+            chno_match = re.search(r'tvg-chno="(\d+)"', line)
+            if chno_match:
+                channels[chno_match.group(1)] = (channel_name, lines[i + 1].strip())
+    return channels
+
+
+def tvheadend_url(config):
+    """Tvheadend's address for the guide: from epg_url if set, else from playlist_url."""
+    parts = urlsplit(config.get('epg_url') or config['playlist_url'])
+    path = re.split(r'/(?:playlist|xmltv|api)(?:/|$)', parts.path)[0].rstrip('/')
+    return f"{parts.scheme}://{parts.netloc}{path}"
 
 
 # Choices made in the controller menu (they win over config.yaml). Outside the program folder, so updates keep them.
@@ -268,7 +312,7 @@ class MuteOverlay(ChannelOverlay):
 def fast_start():
     """Fast start: load every screen at once, with the real channel numbers. On with a .fastboot file, and always
     in TV mode (Steam Machine)."""
-    return os.path.exists(".fastboot") or os.environ.get("MTV_TV_MODE") == "1"
+    return find_file(".fastboot") is not None or os.environ.get("MTV_TV_MODE") == "1"
 
 
 class SyncBadge(QWidget):
@@ -386,7 +430,6 @@ class ClockOverlay(QWidget):
         self.hide()
 
     def show_on(self, target, opacity=1.0):
-        import true_time
         true_time.sync_if_stale()
         lt = time.localtime(true_time.now())
         text = DAYS[lt.tm_wday] + time.strftime(" %Y-%m-%d %H:%M:%S", lt)
@@ -785,7 +828,10 @@ class OverlayControls(QWidget):
         self.hide_timer.timeout.connect(self.fade_out)
         
         self.sub_state = False
-        
+        self.sub_wanted = master_app.subs_wanted      # what the user chose; sub_state = what is showing now
+        if not self.sub_wanted:
+            player.video_set_spu(-1)
+
         # Auto-enable subtitles once the stream loads
         self.init_sub_timer = QTimer(self)
         self.init_sub_timer.timeout.connect(self._try_init_subs)
@@ -799,7 +845,7 @@ class OverlayControls(QWidget):
         self.player = None
 
     def _try_init_subs(self):
-        if self.player is None:
+        if self.player is None or not self.sub_wanted:
             self.init_sub_timer.stop()
             return
         self._sub_attempts += 1
@@ -834,7 +880,8 @@ class OverlayControls(QWidget):
             self.player.audio_set_mute(self.desired_mute)
 
     def toggle_subtitles(self):
-        self.set_subtitles(not self.sub_state)
+        self.sub_wanted = not self.sub_state
+        self.set_subtitles(self.sub_wanted)
         self.master_app.flash_status([self.index], "SUB ON" if self.sub_state else "SUB OFF")
 
     def set_subtitles(self, state):
@@ -879,67 +926,9 @@ class OverlayControls(QWidget):
         self.master_app.cycle_channel(self.index, 1)
         
     def on_random_channel_clicked(self):
-        try:
-            channels = list(self.master_app.channels_by_number.items())
-            if not channels: return
-            random_channel = random.choice(channels)
-            
-            # Use cycle_channel's underlying logic but directly switch to this channel
-            # Find the index of this random channel in the sorted list
-            sorted_channels = sorted(
-                self.master_app.channels_by_number.items(), 
-                key=lambda item: int(item[0]) if str(item[0]).isdigit() else 999999
-            )
-            random_sorted_idx = -1
-            for idx, (num, data) in enumerate(sorted_channels):
-                if num == random_channel[0]:
-                    random_sorted_idx = idx
-                    break
-                    
-            if random_sorted_idx != -1:
-                # To simulate cycling to this specific index, we can compute the direction jump
-                # Or just manually switch it as on_channel_dropdown_changed does
-                channel_num = random_channel[0]
-                channel_data = random_channel[1]
-                
-                # Update the player media
-                media = self.master_app.create_media(channel_data[0], channel_data[1])
-                self.player.set_media(media)
-                media.release()  # player keeps its own reference
-                self.player.play()
-                
-                # Update the master_app's stream state
-                current_streams = self.master_app.stream_groups[self.master_app.current_group_index]
-                if self.index < len(current_streams):
-                    current_streams[self.index] = channel_data
-                    
-                    # Update EPG if we have one
-                    if hasattr(self.master_app, 'epg_overlays') and self.index < len(self.master_app.epg_overlays):
-                        self.master_app.epg_overlays[self.index].channel_name = channel_data[0]
-                        epg_data = getattr(self.master_app, 'epg_data', {})
-                        self.master_app.epg_overlays[self.index].update_data(epg_data.get(channel_data[0], {}))
-                        
-                if hasattr(self.master_app, 'all_groups_labels'):
-                    try:
-                        one_by_one_idx = self.master_app.all_groups_labels.index('1x1')
-                        if self.master_app.current_group_index == one_by_one_idx:
-                            self.master_app.stream_groups[one_by_one_idx] = [channel_data]
-                    except ValueError:
-                        pass
-                        
-                # Update Top Left Number
-                if self.index < len(self.master_app.channel_overlays):
-                    self.master_app.channel_overlays[self.index].real_channel_number = str(channel_num)
-                    self.master_app.channel_overlays[self.index].show_number()
-                    
-                # Update Dropdown UI
-                self.channel_dropdown.blockSignals(True)
-                row = self.master_app._channel_num_to_row.get(str(channel_num))
-                if row is not None:
-                    self.channel_dropdown.setCurrentIndex(row)
-                self.channel_dropdown.blockSignals(False)
-        except Exception as e:
-            print(f"Error picking random channel: {e}")
+        numbers = list(self.master_app.channels_by_number)
+        if numbers:
+            self.master_app.tune(self.index, random.choice(numbers))
 
     def windowOpacity(self):
         return self.opacity_effect.opacity()
@@ -984,45 +973,8 @@ class OverlayControls(QWidget):
             self.anim.start()
 
     def on_channel_dropdown_changed(self, index):
-        if index < 0: return
-        channel_num = self.channel_dropdown.itemData(index)
-        
-        try:
-            channel_data = self.master_app.channels_by_number[str(channel_num)]
-            
-            # Update the player media
-            media = self.master_app.create_media(channel_data[0], channel_data[1])
-            self.player.set_media(media)
-            media.release()  # player keeps its own reference
-            self.player.play()
-            
-            # Update the master_app's stream state
-            current_streams = self.master_app.stream_groups[self.master_app.current_group_index]
-            if self.index < len(current_streams):
-                current_streams[self.index] = channel_data
-                
-                # Update EPG if we have one
-                if hasattr(self.master_app, 'epg_overlays') and self.index < len(self.master_app.epg_overlays):
-                    self.master_app.epg_overlays[self.index].channel_name = channel_data[0]
-                    epg_data = getattr(self.master_app, 'epg_data', {})
-                    self.master_app.epg_overlays[self.index].update_data(epg_data.get(channel_data[0], {}))
-            
-            # If we're in 1x1 preset, we should probably also update the preset array so it remembers
-            if hasattr(self.master_app, 'all_groups_labels'):
-                try:
-                    one_by_one_idx = self.master_app.all_groups_labels.index('1x1')
-                    if self.master_app.current_group_index == one_by_one_idx:
-                        self.master_app.stream_groups[one_by_one_idx] = [channel_data]
-                except ValueError:
-                    pass
-                    
-            # Update Top Left Number
-            if self.index < len(self.master_app.channel_overlays):
-                self.master_app.channel_overlays[self.index].real_channel_number = str(channel_num)
-                self.master_app.channel_overlays[self.index].show_number()
-                    
-        except Exception as e:
-            print(f"Error switching channel: {e}")
+        if index >= 0:
+            self.master_app.tune(self.index, self.channel_dropdown.itemData(index))
 
     def fade_out(self):
         if hasattr(self, 'channel_dropdown') and self.channel_dropdown.view().isVisible():
@@ -1095,8 +1047,7 @@ class SmoothProgressBar(QWidget):
             painter.end()
             return
             
-        import time
-        now = int(time.time())
+        now = int(true_time.now())       # the same clock as now / next and the full-screen clock
         total = self.stop_ts - self.start_ts
         elapsed = now - self.start_ts
         
@@ -1423,85 +1374,80 @@ class EPGOverlay(QWidget):
 from PySide6.QtCore import QThread, Signal
 from datetime import datetime
 
+def _hhmm(ts):
+    return datetime.fromtimestamp(ts).strftime('%H:%M')
+
+
+def now_next(events_by_channel, now):
+    """({channel: now / next details}, time of the next programme start or end) from events sorted by start."""
+    parsed, change = {}, math.inf
+    for cname, events in events_by_channel.items():
+        now_event, next_event = None, None
+        for i, e in enumerate(events):
+            if e['start'] <= now < e['stop']:
+                now_event = e
+                next_event = events[i + 1] if i + 1 < len(events) else None
+                change = min(change, e['stop'])
+                break
+            if e['start'] > now:
+                next_event = e
+                break
+        if next_event and next_event['start'] > now:
+            change = min(change, next_event['start'])
+        d = {}
+        if now_event:
+            d.update(now_title=now_event.get('title', 'No Title'),
+                     now_time=f"{_hhmm(now_event['start'])} - {_hhmm(now_event['stop'])}",
+                     desc=now_event.get('subtitle', '') or now_event.get('description', ''),
+                     start_ts=now_event['start'], stop_ts=now_event['stop'])
+        if next_event:
+            d.update(next_title=next_event.get('title', 'No Title'),
+                     next_time=f"{_hhmm(next_event['start'])} - {_hhmm(next_event['stop'])}")
+        if d:
+            parsed[cname] = d
+    return parsed, change
+
+
 class EPGFetcher(QThread):
-    data_ready = Signal(dict)
-    
-    def __init__(self, tvh_url="http://192.168.1.73:9981"):
+    """Downloads the guide every 30 s. The app itself moves "now" on to "next" the second a programme ends."""
+    REFRESH_S = 30
+    EVENTS = 2000          # soonest first: about 18 hours of 94 channels
+    data_ready = Signal(object)
+
+    def __init__(self, tvh_url):
         super().__init__()
         self.tvh_url = tvh_url
-        self.running = True
         self._stop_event = threading.Event()
-        
+
     def stop(self):
-        self.running = False
         self._stop_event.set()
-        
-    def format_time(self, ts):
-        return datetime.fromtimestamp(ts).strftime('%H:%M')
-        
-    def progress_bar(self, start_ts, stop_ts, now_ts, length=25):
-        total = stop_ts - start_ts
-        elapsed = now_ts - start_ts
-        if total <= 0 or elapsed < 0: return '[No progress]'
-        progress = int((elapsed / total) * length)
-        progress = min(max(progress, 0), length - 1)
-        return '[' + '=' * progress + '>' + '.' * (length - progress - 1) + ']'
-        
+
     def run(self):
         url = f"{self.tvh_url}/api/epg/events/grid"
         with requests.Session() as session:
-            while self.running:
+            while not self._stop_event.is_set():
                 try:
-                    resp = session.get(url, params={"start": 0, "limit": 1000}, timeout=5)
-                    if resp.status_code == 200 and self.running:
-                        epg_data = resp.json().get('entries', [])
-                        now = int(time.time())
-                        
-                        channel_data = {}
-                        for event in epg_data:
-                            cname = event.get('channelName', '')
-                            if cname not in channel_data:
-                                channel_data[cname] = []
-                            channel_data[cname].append(event)
-                            
-                        parsed_epg = {}
-                        for cname, events in channel_data.items():
-                            events.sort(key=lambda e: e['start'])
-                            now_event, next_event = None, None
-                            for i, e in enumerate(events):
-                                if e['start'] <= now < e['stop']:
-                                    now_event = e
-                                    if i + 1 < len(events):
-                                        next_event = events[i + 1]
-                                    break
-                                elif e['start'] > now and next_event is None:
-                                    next_event = e
-                                    
-                            if now_event or next_event:
-                                parsed_epg[cname] = {}
-                                if now_event:
-                                    parsed_epg[cname]['now_title'] = now_event.get('title', 'No Title')
-                                    parsed_epg[cname]['now_time'] = f"{self.format_time(now_event['start'])} - {self.format_time(now_event['stop'])}"
-                                    parsed_epg[cname]['desc'] = now_event.get('subtitle', '') or now_event.get('description', '')
-                                    parsed_epg[cname]['start_ts'] = now_event['start']
-                                    parsed_epg[cname]['stop_ts'] = now_event['stop']
-                                    parsed_epg[cname]['progress'] = self.progress_bar(now_event['start'], now_event['stop'], now)
-                                if next_event:
-                                    parsed_epg[cname]['next_title'] = next_event.get('title', 'No Title')
-                                    parsed_epg[cname]['next_time'] = f"{self.format_time(next_event['start'])} - {self.format_time(next_event['stop'])}"
-                                    
-                        if self.running:
-                            self.data_ready.emit(parsed_epg)
+                    true_time.sync_if_stale()          # programme changes follow network time, like the clock
+                    resp = session.get(url, params={"start": 0, "limit": self.EVENTS}, timeout=5)
+                    resp.raise_for_status()
+                    events = {}
+                    for e in resp.json().get('entries', []):
+                        if 'start' in e and 'stop' in e:
+                            events.setdefault(e.get('channelName', ''), []).append(e)
+                    for channel_events in events.values():
+                        channel_events.sort(key=lambda e: e['start'])
+                    if not self._stop_event.is_set():
+                        self.data_ready.emit(events)
                 except Exception as e:
-                    if self.running:
+                    if not self._stop_event.is_set():
                         print(f"EPG Fetch error: {e}")
-                    
-                # Re-download the guide every 5 seconds (wakes immediately on stop)
-                if self._stop_event.wait(5):
-                    break
+                self._stop_event.wait(self.REFRESH_S)  # wakes immediately on stop
 
 
 class MultiPlayerApp(QMainWindow):
+    channels_loaded = Signal(object)      # from the background loader: {number: (name, url)}
+    channels_waiting = Signal(str)        # ... or why there are none yet
+
     def __init__(self, config):
         super().__init__()
         self.setWindowTitle("multi-tv-player")
@@ -1527,11 +1473,10 @@ class MultiPlayerApp(QMainWindow):
         
         self.show_epg_overlays = True
         self.epg_mode = 'hover'
+        self.epg_events = {}
         self.epg_data = {}
+        self.epg_next_change = math.inf
         self.epg_overlays = []
-        self.epg_fetcher = EPGFetcher()
-        self.epg_fetcher.data_ready.connect(self.on_epg_data_ready)
-        self.epg_fetcher.start()
         self.grid_rows = 2
         self.grid_cols = 2
         
@@ -1543,27 +1488,31 @@ class MultiPlayerApp(QMainWindow):
         self._start_keep_awake()
 
         self.config = config
-        wanted = {n for g in self.config['stream_groups'].values() for n in g}
-        for attempt in range(4):
-            # The channel list sometimes comes back empty or short at start-up (seen on the Steam Machine):
-            # try again before giving up on any channel, instead of crashing on the first missing number.
-            self.load_channels_from_url()
-            missing = [n for n in wanted if n not in self.channels_by_number]
-            if not missing:
-                break
-            print(f"Channel list: {len(missing)} of {len(wanted)} channels missing, retrying ({attempt + 1})")
-            time.sleep(2)
-        self._build_channel_dropdown_model()
-
-        self.stream_groups_numbers = [[n for n in g if n in self.channels_by_number]
-                                      for g in self.config['stream_groups'].values()]
         self.all_groups_labels = list(self.config['stream_groups'].keys())
-        self.stream_groups = [
-            [self.channels_by_number[number] for number in group] for group in self.stream_groups_numbers
-        ]
-        import copy
-        self.original_stream_groups = copy.deepcopy(self.stream_groups)
         self.current_group_index = 0
+        self.subs_wanted = True               # the last "all subtitles" on / off choice; new screens follow it
+
+        # Shown while there is nothing to play (server not reachable, or a group without any known channel)
+        self.status_label = QLabel(self.central_widget)
+        self.status_label.setAlignment(Qt.AlignCenter)
+        self.status_label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.status_label.setStyleSheet("color: #dddddd; font-size: 28px; background: transparent;")
+        self.status_label.hide()
+
+        # The channel list sometimes comes back empty or short at start-up (seen on the Steam Machine), or the server
+        # isn't up yet: then the window opens anyway and a background thread keeps trying.
+        channels = fetch_channels(self.config['playlist_url'], timeout=3)      # short: the window waits for this one
+        complete = bool(channels) and not self._missing_channels(channels)
+        self._set_channels(channels if complete else {})
+        self._load_stop = threading.Event()
+        if not complete:
+            # A window that gets its first OpenGL widget after it is shown is re-created by Qt: have one from the start
+            from PySide6.QtOpenGLWidgets import QOpenGLWidget
+            self._gl_placeholder = QOpenGLWidget(self.central_widget)
+            self._gl_placeholder.setGeometry(0, 0, 1, 1)
+            self.channels_loaded.connect(self._on_channels_loaded)
+            self.channels_waiting.connect(self._show_status)
+            threading.Thread(target=self._channel_loader, name="channels", daemon=True).start()
 
         # Set application palette to pure black just in case
         palette = self.palette()
@@ -1589,9 +1538,15 @@ class MultiPlayerApp(QMainWindow):
 
         # Video: libmpv drawn inside Qt (mpv_backend.py). On Windows it needs libmpv-2.dll next to this file.
         from mpv_backend import MpvInstance
-        self.instance = MpvInstance(cache_ms=int(os.environ.get("MTV_CACHE_MS", "1000")))
+        self.instance = MpvInstance()
         self.setup_players(self.stream_groups[self.current_group_index])
-        
+        if not complete:
+            self._show_status("Loading the channel list..." if channels else self._no_server_text())
+
+        self.epg_fetcher = EPGFetcher(tvheadend_url(self.config))
+        self.epg_fetcher.data_ready.connect(self.on_epg_events)
+        self.epg_fetcher.start()
+
         # Shortcuts
         QShortcut(QKeySequence("M"), self, self.handle_mute_toggle, context=Qt.ApplicationShortcut)
         QShortcut(QKeySequence("S"), self, self.handle_sub_toggle, context=Qt.ApplicationShortcut)
@@ -1644,6 +1599,57 @@ class MultiPlayerApp(QMainWindow):
         
         self.installEventFilter(self)
 
+    # --- channel list ---
+    def _missing_channels(self, channels):
+        wanted = {n for g in self.config['stream_groups'].values() for n in g}
+        return sorted(wanted - set(channels))
+
+    def _set_channels(self, channels):
+        self.channels_by_number = channels
+        self._build_channel_dropdown_model()
+        self.stream_groups_numbers = [[n for n in g if n in channels] for g in self.config['stream_groups'].values()]
+        self.stream_groups = [[channels[n] for n in group] for group in self.stream_groups_numbers]
+        self.original_stream_groups = [list(group) for group in self.stream_groups]
+
+    def _no_server_text(self):
+        parts = urlsplit(self.config['playlist_url'])      # (not the whole address: it can hold a password)
+        return f"No channel list from {parts.hostname}{f':{parts.port}' if parts.port else ''}\nTrying again..."
+
+    def _channel_loader(self):
+        """Background thread: fetch the channel list until it arrives. Channels still missing after 4 tries are
+        left out; an unreachable server is retried for as long as the player is open."""
+        attempt = 1
+        while not self._load_stop.wait(2 if attempt < 4 else 10):
+            attempt += 1
+            channels = fetch_channels(self.config['playlist_url'])
+            if self._load_stop.is_set():
+                return
+            missing = self._missing_channels(channels)
+            try:
+                if channels and (not missing or attempt >= 4):
+                    if missing:
+                        print(f"Channels not in the server's list: {', '.join(missing)}")
+                    self.channels_loaded.emit(channels)
+                    return
+                if not channels:
+                    self.channels_waiting.emit(self._no_server_text())
+            except RuntimeError:           # the window has gone
+                return
+
+    def _on_channels_loaded(self, channels):
+        if self._load_stop.is_set():
+            return
+        print(f"Channel list: {len(channels)} channels")
+        self._set_channels(channels)
+        self.setup_players(self.stream_groups[self.current_group_index])
+        self._refresh_now_next()
+
+    def _show_status(self, text):
+        """A message in the middle of the window while no screen is showing; '' hides it."""
+        self.status_label.setText(text)
+        self.status_label.setGeometry(self.central_widget.rect())
+        self.status_label.setVisible(bool(text))
+
     def _apply_grid_subs(self):
         """MTV_GRID_SUBS=0: subtitles hidden on every screen while a grid of more than 4 is showing; the 1x1
         screen shows them (the SUB on/off choice is kept). MTV_GRID_DEINTERLACE=0: only the 1x1 screen is
@@ -1664,6 +1670,7 @@ class MultiPlayerApp(QMainWindow):
 
     def _sync_ui_tick(self):
         """Show each screen's catch-up (mpv backend) with a sync dot, like the TV apps."""
+        self._epg_tick()
         self._apply_grid_subs()
         try:
             from mpv_backend import CATCHUP_TARGET_S
@@ -1853,6 +1860,7 @@ class MultiPlayerApp(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self.status_label.setGeometry(self.central_widget.rect())
         self._reposition_all_overlays()
 
     def moveEvent(self, event):
@@ -1977,69 +1985,45 @@ class MultiPlayerApp(QMainWindow):
                     self.mute_only(0)
                     self.toggle_single_fullscreen(0)
 
-    def cycle_channel(self, video_index, direction):
-        if video_index >= len(self.players): return
-        
-        current_streams = self.stream_groups[self.current_group_index]
-        if video_index >= len(current_streams): return
-        
-        current_url = current_streams[video_index][1]
-        
+    def _sorted_channels(self):
+        """[(number, (name, url))] in channel number order."""
+        return sorted(self.channels_by_number.items(),
+                      key=lambda item: int(item[0]) if str(item[0]).isdigit() else 999999)
+
+    def tune(self, index, channel_num):
+        """Switch screen `index` to a channel, and bring its number, guide and channel box up to date."""
+        channel_num = str(channel_num)
+        streams = self.stream_groups[self.current_group_index]
+        if not (0 <= index < len(self.players) and index < len(streams)) or channel_num not in self.channels_by_number:
+            return
+        channel = self.channels_by_number[channel_num]
         try:
-            sorted_channels = sorted(
-                self.channels_by_number.items(), 
-                key=lambda item: int(item[0]) if str(item[0]).isdigit() else 999999
-            )
-            # Find current channel index in the sorted list
-            current_sorted_index = -1
-            for idx, (num, data) in enumerate(sorted_channels):
-                if data[1] == current_url:
-                    current_sorted_index = idx
-                    break
-                    
-            if current_sorted_index != -1:
-                next_index = (current_sorted_index + direction) % len(sorted_channels)
-                next_channel_num, next_channel_data = sorted_channels[next_index]
-                
-                # Switch the video player
-                media = self.create_media(next_channel_data[0], next_channel_data[1])
-                self.players[video_index].set_media(media)
-                media.release()  # player keeps its own reference
-                self.players[video_index].play()
-                
-                # Update the stream array
-                current_streams[video_index] = next_channel_data
-                
-                # Update the 1x1 preset array specifically so state is maintained globally
-                if hasattr(self, 'all_groups_labels'):
-                    try:
-                        one_by_one_idx = self.all_groups_labels.index('1x1')
-                        if self.current_group_index == one_by_one_idx:
-                            self.stream_groups[one_by_one_idx] = [next_channel_data]
-                    except ValueError:
-                        pass
-                
-                # Update UI overlays
-                if video_index < len(self.channel_overlays):
-                    self.channel_overlays[video_index].real_channel_number = str(next_channel_num)
-                    self.channel_overlays[video_index].show_number()
-                    
-                if hasattr(self, 'epg_overlays') and video_index < len(self.epg_overlays):
-                    self.epg_overlays[video_index].channel_name = next_channel_data[0]
-                    epg_data = getattr(self, 'epg_data', {})
-                    self.epg_overlays[video_index].update_data(epg_data.get(next_channel_data[0], {}))
-                    
-                # Update the dropdown if it is visible
-                if video_index < len(self.overlays):
-                    dropdown = getattr(self.overlays[video_index], 'channel_dropdown', None)
-                    if dropdown:
-                        dropdown.blockSignals(True)
-                        row = self._channel_num_to_row.get(str(next_channel_num))
-                        if row is not None:
-                            dropdown.setCurrentIndex(row)
-                        dropdown.blockSignals(False)
+            player = self.players[index]
+            player.set_media(self.create_media(channel[1]))
+            player.play()
+            streams[index] = channel
+
+            self.epg_overlays[index].channel_name = channel[0]
+            self.epg_overlays[index].update_data(self.epg_data.get(channel[0], {}))
+            self.channel_overlays[index].real_channel_number = channel_num
+            self.channel_overlays[index].show_number()
+
+            dropdown = self.overlays[index].channel_dropdown
+            dropdown.blockSignals(True)
+            dropdown.setCurrentIndex(self._channel_num_to_row.get(channel_num, -1))
+            dropdown.blockSignals(False)
         except Exception as e:
-            print(f"Error cycling channel: {e}")
+            print(f"Error switching channel: {e}")
+
+    def cycle_channel(self, video_index, direction):
+        streams = self.stream_groups[self.current_group_index]
+        if video_index >= len(self.players) or video_index >= len(streams):
+            return
+        channels = self._sorted_channels()
+        urls = [data[1] for _num, data in channels]
+        if streams[video_index][1] in urls:
+            i = urls.index(streams[video_index][1])
+            self.tune(video_index, channels[(i + direction) % len(channels)][0])
 
     def handle_single_click(self, index, is_left_click=True):
         if index < len(self.overlays):
@@ -2373,8 +2357,8 @@ class MultiPlayerApp(QMainWindow):
                           f"speed={pl.speed:.2f} state={pl.get_state()}")
             return
         count = len(self.players)
-        if count == 0:
-            return
+        if count == 0 and name not in ("b", "y", "lb", "rb", "start"):
+            return                       # nothing playing (yet): only quit, the menu and changing group
         if self.single_fs_active:
             # Up = next channel, down = previous, like a TV remote and the Live TV app on the Chromecast
             if name in ("down", "left"):
@@ -2387,14 +2371,14 @@ class MultiPlayerApp(QMainWindow):
             if self.single_fs_active:
                 self.pad_sel = self.single_fs_index
         else:
-            n = max(1, int(round(math.sqrt(count))))
+            n = self.grid_cols
             row, col = divmod(min(self.pad_sel, count - 1), n)
             rows = (count + n - 1) // n
             moved = True
             if name == "left":
-                col = (col - 1) % n
+                col = (col - 1) % min(n, count - row * n)      # the last row can be shorter
             elif name == "right":
-                col = (col + 1) % n
+                col = (col + 1) % min(n, count - row * n)
             elif name == "up":
                 row = (row - 1) % rows
             elif name == "down":
@@ -2429,11 +2413,20 @@ class MultiPlayerApp(QMainWindow):
             self.update_window_state()
 
     def toggle_single_fullscreen(self, index):
+        if not 0 <= index < len(self.videos):
+            return
         if getattr(self, 'pad_hl', None) is not None:
             self.pad_hl.hide()          # controller frame: gone at once (it lingered through the switch)
         if not UNDER_GAMESCOPE:             # (see UNDER_GAMESCOPE)
             self.setUpdatesEnabled(False)
-        
+        try:
+            self._switch_single_fullscreen(index)
+        finally:
+            if not UNDER_GAMESCOPE:
+                self.setUpdatesEnabled(True)
+        self._update_background_unload()
+
+    def _switch_single_fullscreen(self, index):
         if self.single_fs_active and self.single_fs_index == index:
             # Restore grid
             for v in self.videos:
@@ -2484,10 +2477,6 @@ class MultiPlayerApp(QMainWindow):
                 self.channel_overlays[index].show_number()
                 
             self.update_window_state()
-            
-        if not UNDER_GAMESCOPE:
-            self.setUpdatesEnabled(True)
-        self._update_background_unload()
 
     def _update_background_unload(self):
         if self.single_fs_active:
@@ -2527,15 +2516,7 @@ class MultiPlayerApp(QMainWindow):
         self.channel_dropdown_model = QStandardItemModel(self)
         self._channel_url_to_row = {}
         self._channel_num_to_row = {}
-        try:
-            sorted_channels = sorted(
-                self.channels_by_number.items(),
-                key=lambda item: int(item[0]) if str(item[0]).isdigit() else 999999
-            )
-        except Exception:
-            sorted_channels = self.channels_by_number.items()
-
-        for row, (num, data) in enumerate(sorted_channels):
+        for row, (num, data) in enumerate(self._sorted_channels()):
             name, url = data
             num_str = str(num)
             item = QStandardItem(f"{num_str} - {name}")
@@ -2561,19 +2542,29 @@ class MultiPlayerApp(QMainWindow):
                 if item.text() != new_text:
                     item.setText(new_text)
 
-    def on_epg_data_ready(self, data):
-        self.epg_data = data
+    def on_epg_events(self, events):
+        self.epg_events = events
+        self._refresh_now_next()
+
+    def _epg_tick(self):
+        """4 times a second: the moment any programme starts or ends, update now / next."""
+        if true_time.now() >= self.epg_next_change:
+            self._refresh_now_next()
+
+    def _refresh_now_next(self):
+        self.epg_data, self.epg_next_change = now_next(self.epg_events, true_time.now())
         for overlay in self.epg_overlays:
-            if hasattr(overlay, 'channel_name'):
-                overlay.update_data(data.get(overlay.channel_name, {}))
-                
-        self._update_dropdown_epg_labels(data)
-                
-        if getattr(self, 'epg_mode', 'locked') == 'locked':
+            overlay.update_data(self.epg_data.get(overlay.channel_name, {}))
+        for entry in self.warm_pool:
+            epg = entry['tile'].epg
+            epg.update_data(self.epg_data.get(epg.channel_name, {}))
+        self._update_dropdown_epg_labels(self.epg_data)
+
+        if self.epg_mode == 'locked':
             for o in self.epg_overlays:
                 if o.target_widget.isVisible() and o.windowOpacity() == 0.0:
                     o.fade_in()
-                
+
     def toggle_epg(self):
         if getattr(self, 'epg_mode', 'locked') == 'locked':
             self.epg_mode = 'hover'
@@ -2585,8 +2576,9 @@ class MultiPlayerApp(QMainWindow):
                 o.fade_in()
 
     def _release_players(self):
-        # Stop and free every player in parallel so TVHeadend tuners and
-        # the process exit quickly. Overlays are detached first on the UI thread.
+        # Overlays are detached first. mpv's drawing side belongs to each widget's OpenGL context, which Qt only
+        # allows on this (GUI) thread: from a worker thread Qt aborts the program. The slow part, ending each mpv,
+        # then runs in parallel so TVHeadend tuners and the process are released quickly.
         self.warm_timer.stop()
         players_to_release = list(self.players)
         self.players.clear()
@@ -2606,16 +2598,22 @@ class MultiPlayerApp(QMainWindow):
         for chan_overlay in self.channel_overlays:
             chan_overlay.detach_player()
 
-        def _stop_and_release(p):
+        for p in players_to_release:
             try:
                 p.stop()
+                p.detach_widget()
+            except Exception as e:
+                print(f"Error stopping player: {e}")
+
+        def _release(p):
+            try:
                 p.release()
             except Exception as e:
                 print(f"Error releasing player: {e}")
 
         if players_to_release:
             with ThreadPoolExecutor(max_workers=len(players_to_release)) as pool:
-                list(pool.map(_stop_and_release, players_to_release))
+                list(pool.map(_release, players_to_release))
 
     def _start_keep_awake(self):
         """Prevent the display from dimming or sleeping while live TV is open."""
@@ -2670,6 +2668,9 @@ class MultiPlayerApp(QMainWindow):
 
     def closeEvent(self, event):
         self._stop_keep_awake()
+        self._load_stop.set()
+        self.sync_timer.stop()
+        self.epg_fetcher.stop()
         # Stop timers and hide all top-level overlays before hiding the main
         # window so nothing lingers on screen while the players shut down.
         self.hover_timer.stop()
@@ -2691,52 +2692,16 @@ class MultiPlayerApp(QMainWindow):
             if w is not self:
                 w.hide()
         self.hide()
-        if hasattr(self, 'epg_fetcher'):
-            self.epg_fetcher.stop()
-            self.epg_fetcher.wait(1000)
         self._release_players()
+        self.epg_fetcher.wait(8000)       # longer than its request timeout: Qt aborts if a running thread is deleted
         try:
             self.instance.release()
         except Exception as e:
             print(f"Error releasing the player instance: {e}")
         super().closeEvent(event)
 
-    def load_channels_from_url(self):
-        url = self.config['playlist_url']
-        self.channels = {}            
-        self.channels_by_number = {}  
-
-        try:
-            response = requests.get(url)
-            response.raise_for_status()
-            lines = response.text.splitlines()
-        except requests.RequestException as e:
-            print(f"Error fetching playlist: {e}")
-            return
-
-        for i in range(len(lines)):
-            line = lines[i].strip()
-            if line.startswith('#EXTINF'):
-                name_match = line.split(',', 1)
-                channel_name = name_match[1].strip() if len(name_match) > 1 else f"Unknown_{i}"
-
-                if 'HD' in channel_name:
-                    print(line)
-
-                chno_match = re.search(r'tvg-chno="(\d+)"', line)
-                channel_number = chno_match.group(1) if chno_match else None
-
-                if i + 1 < len(lines):
-                    stream_url = lines[i + 1].strip()
-                    self.channels[channel_name] = stream_url
-                    if channel_number:
-                        self.channels_by_number[channel_number] = (channel_name, stream_url)
-
-    def create_media(self, channel_name, channel_url):
-        media = self.instance.media_new(channel_url)
-        if 'radio' in channel_name.lower():
-            media.add_option('network-caching=500')
-        return media
+    def create_media(self, channel_url):
+        return self.instance.media_new(channel_url)
 
     WARM_POOL_SECONDS = 60
 
@@ -2748,9 +2713,7 @@ class MultiPlayerApp(QMainWindow):
     def _create_tile(self, i, name, url):
         from types import SimpleNamespace
         player = self.instance.media_player_new()
-        media = self.create_media(name, url)
-        player.set_media(media)
-        media.release()  # player keeps its own reference
+        player.set_media(self.create_media(url))
 
         from mpv_backend import MpvVideoWidget
         video_widget = MpvVideoWidget(self)              # mpv draws into this (OpenGL)
@@ -2951,6 +2914,11 @@ class MultiPlayerApp(QMainWindow):
             self._load_next_stream()
             self.load_timer.start()
 
+        if self.players:
+            self._show_status("")
+        elif self.channels_by_number:
+            self._show_status("None of this group's channels are in the server's channel list")
+
         if hasattr(self, 'controls_window'):
             self.controls_window.raise_()
 
@@ -3005,7 +2973,7 @@ class MultiPlayerApp(QMainWindow):
             if self.all_groups_labels[group_index] == '1x1' and old_streams:
                 self.stream_groups[group_index] = [old_streams[0]]
             self.setup_players(self.stream_groups[group_index], old_streams)
-            QTimer.singleShot(1000, self.subs_all_on)
+            QTimer.singleShot(1000, self._restore_subs)
 
     # --- Global Actions ---
     def handle_mute_toggle(self):
@@ -3065,19 +3033,28 @@ class MultiPlayerApp(QMainWindow):
             overlay.set_mute_ui(True)
 
     def subs_all_on(self):
-        for overlay in self.overlays:
-            overlay.set_subtitles(True)
+        self._subs_all(True)
 
     def subs_all_off(self):
+        self._subs_all(False)
+
+    def _subs_all(self, on):
+        self.subs_wanted = on
+        for overlay in self.overlays + [entry['tile'].overlay for entry in self.warm_pool]:
+            overlay.sub_wanted = on
+            overlay.set_subtitles(on)
+
+    def _restore_subs(self):
+        """After a group switch: subtitles on for the screens that want them."""
         for overlay in self.overlays:
-            overlay.set_subtitles(False)
+            if overlay.sub_wanted:
+                overlay.set_subtitles(True)
 
     def take_screenshot_one(self, i):
         downloads = Path.home() / "Downloads" / "tvplayer_screenshots"
         downloads.mkdir(parents=True, exist_ok=True)
         timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-        channel_number = self.stream_groups_numbers[self.current_group_index][i]
-        channel_name = self.channels_by_number[channel_number][0]
+        channel_name = self.stream_groups[self.current_group_index][i][0]
         filename = self._generate_safe_filename(channel_name, timestamp)
         filepath = downloads / filename
         if self._take_snapshot(self.players[i], filepath):
@@ -3088,8 +3065,7 @@ class MultiPlayerApp(QMainWindow):
         downloads.mkdir(parents=True, exist_ok=True)
         timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
         for i, player in enumerate(self.players):
-            channel_number = self.stream_groups_numbers[self.current_group_index][i]
-            channel_name = self.channels_by_number[channel_number][0]
+            channel_name = self.stream_groups[self.current_group_index][i][0]
             filename = self._generate_safe_filename(channel_name, timestamp)
             filepath = downloads / filename
             if self._take_snapshot(player, filepath):
@@ -3102,8 +3078,7 @@ class MultiPlayerApp(QMainWindow):
         snapshots = []
         temp_files = []
         for i, player in enumerate(self.players):
-            channel_number = self.stream_groups_numbers[self.current_group_index][i]
-            channel_name = self.channels_by_number[channel_number][0]
+            channel_name = self.stream_groups[self.current_group_index][i][0]
             filename = self._generate_safe_filename(channel_name, timestamp)
             filepath = downloads / filename
             if self._take_snapshot(player, filepath):
@@ -3208,22 +3183,13 @@ class ControlsWindow(QWidget):
         rect = self.parent().rect()
         w, h = self.width(), self.height()
         
-        try:
-            from datetime import datetime
-            import pytz
-            uk_tz = pytz.timezone('Europe/London')
-            now = datetime.now(uk_tz)
-            if now.hour >= 19 or now.hour < 7:
-                # 7pm to 7am: Center on the bottom-left tile
-                cols = getattr(self.master_app, 'grid_cols', 3)
-                col_width = rect.width() / cols
-                x = int((col_width - w) / 2)
-            else:
-                x = (rect.width() - w) // 2
-        except Exception as e:
-            print(f"Timezone check failed: {e}")
+        hour = datetime.now().hour
+        if hour >= 19 or hour < 7:
+            # 7pm to 7am: Center on the bottom-left tile
+            x = int((rect.width() / self.master_app.grid_cols - w) / 2)
+        else:
             x = (rect.width() - w) // 2
-            
+
         y = rect.height() - h - 55
         self.move(x, y)
 

@@ -15,7 +15,8 @@ A multi-view player for **Tvheadend**: watch up to 9 live channels at once in a 
 * **Dynamic Grid Layout:** Play multiple streams simultaneously in customizable grid layouts (e.g., 2x2, 3x3) defined via your configuration file.
 * **Live Catch-up:** Every screen stays about 0.3 s behind live. A screen that falls behind plays slightly faster (or skips ahead within its buffer) until it's back, shown by a yellow, then green, dot in its corner.
 * **Full-screen Clock:** In full screen, the date and time ("Saturday 2026-12-12 02:34:58") appear top right and fade with the guide. The time comes from Google's time servers (NTP), so it is right even if the computer's clock is not. Turn it off in the controller menu (remembered in `~/.config/multi-tv-player.json`) or with `show_clock: false` in the config; with the clock off the guide moves up.
-* **Live EPG Overlays:** Each screen shows its programme guide at the top: a progress bar with the start/end time and time left, the programme name, its description and what's next. `E` (or Y on a controller) hides it. The guide is centred and narrower (about 77% of the width in full screen, 70% of a 3x3 tile on PC / Steam Machine) and clears the smaller yellow channel number at the top left. On a Steam Deck the grid guide keeps its old width (its 2x text needs it).
+* **Live EPG Overlays:** Each screen shows its programme guide at the top: a progress bar with the start/end time and time left, the programme name, its description and what's next. It is downloaded every 30 seconds and moves on to the next programme the second it starts. `E` (or Y on a controller) hides it. The guide is centred and narrower (about 77% of the width in full screen, 70% of a 3x3 tile on PC / Steam Machine) and clears the smaller yellow channel number at the top left. On a Steam Deck the grid guide keeps its old width (its 2x text needs it).
+* **Waits for the server:** If Tvheadend can't be reached at start-up, the window says so and keeps trying; the channels start as soon as it answers.
 * **Single-Fullscreen & Scroll Surfing:** Double-click any channel in the grid to isolate it in full-screen. While in full-screen, **use your mouse scroll wheel** to surf up and down through the channels. Double-click again to return to the grid.
 * **Muted on Launch:** All channels start muted; click one (or press its number) to hear it.
 * **Instant Click-to-Mute:** Single-click any video to instantly toggle its audio (and mute all other streams). A clear "VOL" or "MUTE" indicator will flash to confirm your action. 
@@ -64,6 +65,7 @@ Every screen is libmpv drawn inside Qt (OpenGL), which also works under Wayland 
 - `S` – Toggle subtitles on/off all players  
 - `E` – Toggle the EPG (programme guide) overlays on/off (same as the "Toggle EPG" button)
 - `1`–`9` – Instantly isolate the specified player (fullscreen + solo audio). Press the same number again to return to the grid.
+- `Esc` – Step back: single channel → grid, full-screen grid → window
 - `0` / `F` / `F11` – Toggle True Borderless Fullscreen for the application window.
 - `Mouse Scroll Wheel` – (While in single-fullscreen mode) Surf up and down through the available channels.
 - `*` / `Ctrl+W` – Instantly close the application (or click the ✕ on the control panel)
@@ -77,7 +79,7 @@ Files are named with the timestamp and safe channel name. Combined screenshots m
 
 All application settings are managed through a **YAML configuration file**. 
 
-A file named `config.yaml` (or `example_config.yaml`) should be present in the same directory as the script. If `config.yaml` doesn't exist, the script will fall back to `example_config.yaml`. It's recommended to **rename `example_config.yaml` to `config.yaml`** and then modify it with your personal settings.
+A file named `config.yaml` (or `example_config.yaml`) should be present in the folder you start it from, or next to the script. If `config.yaml` doesn't exist, the script will fall back to `example_config.yaml`. It's recommended to **rename `example_config.yaml` to `config.yaml`** and then modify it with your personal settings.
 
 Here's an example of the `config.yaml` structure:
 
@@ -85,7 +87,7 @@ Here's an example of the `config.yaml` structure:
 # Rename this file to config.yaml for custom settings.
 
 playlist_url: "http://192.168.1.73:9981/playlist" # Your M3U playlist URL
-epg_url: "http://192.168.1.73:9981/xmltv/channels" # Optional EPG URL
+epg_url: "http://192.168.1.73:9981" # Optional: Tvheadend's address for the guide, if not the playlist's server
 
 show_clock: true   # Optional: date and time in full screen (default: on)
 background_unload_minutes: 5   # Optional: stop hidden channels after this long in full screen (0 = never)
@@ -166,7 +168,7 @@ Steam Machine a 3x3 grid uses about a third of the CPU.
 
 Settings (environment): `MTV_CATCHUP_TARGET` (0.3), `MTV_CATCHUP_JUMP` (0.8), `MTV_CATCHUP_MAX` (1.5),
 `MTV_CATCHUP=0` (off), `MTV_MPV_ANALYZE` (1.0 s), `MTV_MPV_HWDEC` (auto-safe), `MTV_PAD_HIGHLIGHT_MS` (6000),
-`MTV_CACHE_MS` (1000), `MTV_STALL_S` (8, reconnect after this long without new video), `MTV_BG_UNLOAD_MINUTES` (5,
+`MTV_STALL_S` (8, reconnect after this long without new video), `MTV_BG_UNLOAD_MINUTES` (5,
 background unloading when the config doesn't set it), `MTV_MPV_DEINTERLACE` (auto; `no` = off),
 `MTV_GRID_DEINTERLACE=0` (deinterlace only the 1x1 screen: less CPU and VRAM), `MTV_CHANNEL_TOP` (px below the
 top of the screen for the yellow channel number / text; 46 on a Steam Deck to clear the FPS counter).

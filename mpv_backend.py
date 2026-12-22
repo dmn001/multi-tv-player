@@ -34,17 +34,9 @@ _PROC_FN = mpv.MpvGlGetProcAddressFn(_proc_address)   # keep a reference: libmpv
 
 
 class MpvMedia:
-    """Stands in for vlc.Media: just the URL (and the caching option the player sets for radio)."""
+    """Stands in for vlc.Media: just the URL."""
     def __init__(self, url):
         self.url = url
-        self.cache_ms = None
-
-    def add_option(self, opt):
-        if opt.startswith('network-caching='):
-            self.cache_ms = int(opt.split('=', 1)[1])
-
-    def release(self):
-        pass
 
 
 class MpvStats:
@@ -84,7 +76,7 @@ class _EventManager:
 
 class MpvPlayer:
     """Stands in for vlc.MediaPlayer."""
-    def __init__(self, cache_ms=1000, hwdec=None):
+    def __init__(self, hwdec=None):
         self.mpv = mpv.MPV(vo='libmpv', hwdec=hwdec or os.environ.get('MTV_MPV_HWDEC', 'auto-safe'),
                            cache='yes', demuxer_readahead_secs=30, force_seekable=True,
                            # Freeview HD is mostly 1080i: deinterlace streams flagged interlaced (on the GPU with
@@ -121,15 +113,17 @@ class MpvPlayer:
             if self._await_first:
                 self._await_first = False
                 self.first_pic = time.monotonic()
-                if getattr(self, 'play_at', None):
-                    print(f"mpv: first picture {self.first_pic - self.play_at:.1f}s after play "
-                          f"(decoder {self.mpv.hwdec_current or 'software'}, {self.mpv.video_params and self.mpv.video_params.get('w')}x"
-                          f"{self.mpv.video_params and self.mpv.video_params.get('h')})")
-            for cb in list(self.playing_callbacks):
+                for cb in list(self.playing_callbacks):   # not after a catch-up jump: same channel, no new number
+                    try:
+                        cb(None)
+                    except Exception as e:
+                        print(f"mpv playing callback: {e}")
                 try:
-                    cb(None)
-                except Exception as e:
-                    print(f"mpv playing callback: {e}")
+                    size = self.mpv.video_params or {}         # can go back to None at any moment: read it once
+                    print(f"mpv: first picture {self.first_pic - self.play_at:.1f}s after play "
+                          f"(decoder {self.mpv.hwdec_current or 'software'}, {size.get('w')}x{size.get('h')})")
+                except Exception:
+                    pass
         elif eid == mpv.MpvEventID.END_FILE:
             self._state = 'Ended'
 
@@ -260,11 +254,15 @@ class MpvPlayer:
         except Exception:
             pass
 
-    def release(self):
+    def detach_widget(self):
+        """Free mpv's drawing side. GUI thread only (Qt aborts if an OpenGL context is used from another one)."""
         self._want_play = False
         self.released = True
         if self.widget is not None:
             self.widget.detach()
+
+    def release(self):
+        self.detach_widget()             # does nothing if it was already detached
         try:
             self.mpv.terminate()
         except Exception:
@@ -349,8 +347,7 @@ STALL_MAX_WAIT_S = 60.0                               # retry gap doubles while 
 
 class MpvInstance:
     """Stands in for vlc.Instance. Also runs the catch-up check for all its players, 4 times a second."""
-    def __init__(self, cache_ms=1000):
-        self.cache_ms = cache_ms
+    def __init__(self):
         self.players = []
         self.timer = None
 
@@ -358,7 +355,7 @@ class MpvInstance:
         return MpvMedia(url)
 
     def media_player_new(self):
-        p = MpvPlayer(cache_ms=self.cache_ms)
+        p = MpvPlayer()
         self.players.append(p)
         if self.timer is None and os.environ.get('MTV_CATCHUP', '1') != '0':
             self.timer = QTimer()
