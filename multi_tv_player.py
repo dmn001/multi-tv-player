@@ -208,19 +208,19 @@ class ChannelOverlay(QWidget):
         
         self.anim_group.addAnimation(self.anim_clip)
         self.anim_group.addAnimation(self.anim_label)
-        self.anim_group.finished.connect(self._wiped)
+        self.anim_group.finished.connect(self.hide)
         
         self.hide_timer = QTimer(self)
         self.hide_timer.setInterval(2000)
         self.hide_timer.setSingleShot(True)
         self.hide_timer.timeout.connect(self.start_wipe)
         
-    def _wiped(self):
-        # A screen without video never repaints by itself, so the number's last picture could stay on the TV (seen
-        # under gamescope on channels that were off air): redraw the screen now and once more shortly after.
-        self.hide()
-        self.target_widget.update()
-        QTimer.singleShot(200, self.target_widget, self.target_widget.update)
+    def showEvent(self, event):
+        # Qt shows this along with its screen, before show_number(), which only runs once video arrives. An off-air
+        # channel never gets there, so start the fade here too or its number stays on for ever (OLED burn-in).
+        super().showEvent(event)
+        if not self.hide_timer.isActive():
+            self.hide_timer.start()
 
     def start_wipe(self):
         # Start exactly where show_number put it (it used to start 6-16 px off, so the number jumped)
@@ -1485,6 +1485,10 @@ class MultiPlayerApp(QMainWindow):
         self.epg_data = {}
         self.epg_next_change = math.inf
         self.epg_overlays = []
+        self._guides_always = False           # turned on by the user (Y / E / menu), not by themselves
+        self.auto_guide_timer = QTimer(self)
+        self.auto_guide_timer.setSingleShot(True)
+        self.auto_guide_timer.timeout.connect(self._auto_guides_done)
         self.grid_rows = 2
         self.grid_cols = 2
         
@@ -2480,6 +2484,7 @@ class MultiPlayerApp(QMainWindow):
             # Switch EPG to hover mode instantly
             if getattr(self, 'epg_mode', 'locked') == 'locked':
                 self.epg_mode = 'hover'
+                self._guides_always = False
                 
             if index < len(getattr(self, 'epg_overlays', [])):
                 self.epg_overlays[index].fade_in()
@@ -2587,6 +2592,7 @@ class MultiPlayerApp(QMainWindow):
                     o.fade_in()
 
     def toggle_epg(self):
+        self._guides_always = self.epg_mode != 'locked'
         if getattr(self, 'epg_mode', 'locked') == 'locked':
             self.epg_mode = 'hover'
             for o in self.epg_overlays: 
@@ -2963,7 +2969,20 @@ class MultiPlayerApp(QMainWindow):
             if not self.load_queue:
                 QTimer.singleShot(delay, self._auto_lock_epg)
 
+    AUTO_GUIDE_S = 10          # TV mode: guides that came up by themselves go again after this long
+
+    def _auto_guides_done(self):
+        """TV mode: nobody asked for these guides (launch, or a group with new screens), so don't leave them on an
+        OLED TV for hours. Turned on with Y or the menu ("Always") they stay."""
+        if self.epg_mode == 'locked' and not self._guides_always:
+            self._guides_dismissed = True
+            self.epg_mode = 'hover'
+            for o in self.epg_overlays:
+                o.fade_out()
+
     def _auto_lock_epg(self):
+        if TV_MODE:
+            self.auto_guide_timer.start(self.AUTO_GUIDE_S * 1000)
         if getattr(self, 'epg_mode', 'hover') != 'locked':
             self.epg_mode = 'locked'
             for o in getattr(self, 'epg_overlays', []):
