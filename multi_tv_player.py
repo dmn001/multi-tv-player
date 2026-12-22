@@ -208,13 +208,20 @@ class ChannelOverlay(QWidget):
         
         self.anim_group.addAnimation(self.anim_clip)
         self.anim_group.addAnimation(self.anim_label)
-        self.anim_group.finished.connect(self.hide)
+        self.anim_group.finished.connect(self._wiped)
         
         self.hide_timer = QTimer(self)
         self.hide_timer.setInterval(2000)
         self.hide_timer.setSingleShot(True)
         self.hide_timer.timeout.connect(self.start_wipe)
         
+    def _wiped(self):
+        # A screen without video never repaints by itself, so the number's last picture could stay on the TV (seen
+        # under gamescope on channels that were off air): redraw the screen now and once more shortly after.
+        self.hide()
+        self.target_widget.update()
+        QTimer.singleShot(200, self.target_widget, self.target_widget.update)
+
     def start_wipe(self):
         # Start exactly where show_number put it (it used to start 6-16 px off, so the number jumped)
         w = getattr(self, 'clip_w', 110)
@@ -398,6 +405,7 @@ GRID_DEINTERLACE = os.environ.get("MTV_GRID_DEINTERLACE", "1") != "0"   # 0: dei
 GRID_SUBS = os.environ.get("MTV_GRID_SUBS", "1") != "0"   # 0: subtitles hidden in grids of more than 4 (shown in 1x1)
 GUIDE_BG_ALPHA = int(os.environ.get("MTV_GUIDE_BG_ALPHA", "180"))   # grid guide background: 0 (clear, outlined text) - 255
 FS_GUIDE_BG_ALPHA = 180                                              # 1x1 keeps the dark box
+TV_MODE = os.environ.get("MTV_TV_MODE") == "1"      # Steam Gaming Mode: controller, no visible pointer
 # Steam Deck / Steam Machine (gamescope). There, pausing the window's updates during a grid <-> full screen switch
 # left one patch of the window - the top-left grid screen's spot - un-refreshed: a piece of the guide missing, or
 # stuck on screen after it faded (user + gamescope screenshots 2026-12-13). The switch skips that pause there, and
@@ -1490,6 +1498,7 @@ class MultiPlayerApp(QMainWindow):
         self.config = config
         self.all_groups_labels = list(self.config['stream_groups'].keys())
         self.current_group_index = 0
+        self._kept_channel = None             # see switch_group
         self.subs_wanted = True               # the last "all subtitles" on / off choice; new screens follow it
 
         # Shown while there is nothing to play (server not reachable, or a group without any known channel)
@@ -1749,7 +1758,7 @@ class MultiPlayerApp(QMainWindow):
         hl = getattr(self, 'pad_hl', None)
         if hl is None:
             return
-        if self.single_fs_active or not self.videos:
+        if self.single_fs_active or len(self.videos) < 2:      # one channel showing: nothing to choose between
             hl.hide()
             return
         if not show and not hl.isVisible():
@@ -1813,7 +1822,9 @@ class MultiPlayerApp(QMainWindow):
             over_overlay = overlay.isVisible() and overlay.rect().contains(overlay.mapFromGlobal(pos))
             
             if over_video or over_overlay:
-                if mouse_is_idle and not over_overlay:
+                # A pointer left resting on the bar must not keep it on screen for ever (OLED burn-in). In TV mode the
+                # pointer is invisible, so there it gets no extra time.
+                if mouse_is_idle and (not over_overlay or idle_time >= self.REST_ON_BAR_S or TV_MODE):
                     if overlay.windowOpacity() > 0 or overlay.isVisible():
                         overlay.fade_out()
                 else:
@@ -2215,15 +2226,11 @@ class MultiPlayerApp(QMainWindow):
         """The screen the controller acts on: the full-screen one, else the selected one."""
         return self.single_fs_index if self.single_fs_active else min(self.pad_sel, len(self.overlays) - 1)
 
-    def pad_switch_group(self, group_index):
-        """Change layout with the controller. The selection stays on the same channel if the new layout has it."""
+    def pad_switch_group(self, group_index, step=False):
+        """Change layout with the controller. The selection stays on the same channel (see switch_group)."""
         if group_index == self.current_group_index:
             return
-        streams, i = self.stream_groups[self.current_group_index], self.pad_target()
-        url = streams[i][1] if 0 <= i < len(streams) else None
-        self.switch_group(group_index)
-        urls = [stream[1] for stream in self.stream_groups[self.current_group_index]]
-        self.pad_sel = urls.index(url) if url in urls else 0
+        self.pad_sel = self.switch_group(group_index, max(0, self.pad_target()), step)
         QTimer.singleShot(60, self._pad_highlight_moved)     # once the new layout has settled
 
     def _pad_highlight_moved(self):
@@ -2400,6 +2407,7 @@ class MultiPlayerApp(QMainWindow):
                 moved = False
             if moved:
                 self.pad_sel = min(row * n + col, count - 1)
+                self._kept_channel = None
                 self.mute_only(self.pad_sel)          # the selected screen is the one you hear
             elif name == "a":
                 self.toggle_single_fullscreen(min(self.pad_sel, count - 1))
@@ -2411,7 +2419,7 @@ class MultiPlayerApp(QMainWindow):
             self.toggle_epg()
         elif name in ("lb", "rb"):
             groups = len(self.stream_groups)
-            self.pad_switch_group((self.current_group_index + (1 if name == "rb" else -1)) % groups)
+            self.pad_switch_group((self.current_group_index + (1 if name == "rb" else -1)) % groups, step=True)
         elif name == "start":
             self.open_pad_menu()
 
@@ -2427,6 +2435,7 @@ class MultiPlayerApp(QMainWindow):
     def toggle_single_fullscreen(self, index):
         if not 0 <= index < len(self.videos):
             return
+        self._kept_channel = None           # a new choice of channel
         if getattr(self, 'pad_hl', None) is not None:
             self.pad_hl.hide()          # controller frame: gone at once (it lingered through the switch)
         if not UNDER_GAMESCOPE:             # (see UNDER_GAMESCOPE)
@@ -2716,6 +2725,7 @@ class MultiPlayerApp(QMainWindow):
         return self.instance.media_new(channel_url)
 
     WARM_POOL_SECONDS = 60
+    REST_ON_BAR_S = 5          # a still mouse on a screen's bar or guide: hide it after this long
 
     def _tile(self, i):
         from types import SimpleNamespace
@@ -2741,7 +2751,7 @@ class MultiPlayerApp(QMainWindow):
         if hasattr(self, 'epg_data') and name in self.epg_data:
             epg_overlay.update_data(self.epg_data[name])
         
-        channel_number = self.stream_groups_numbers[self.current_group_index][i]
+        channel_number = next((n for n, data in self.channels_by_number.items() if data[1] == url), "")
         
         # User requested hardcoded display overrides for the first 6 channels
         # Grid Top Row: 24, 109, 63
@@ -2972,20 +2982,62 @@ class MultiPlayerApp(QMainWindow):
         self.show()
         self.showFullScreen()
 
-    def switch_group(self, group_index):
-        if 0 <= group_index < len(self.stream_groups):
-            if group_index == self.current_group_index:
-                return
-            old_streams = self.stream_groups[self.current_group_index]
-            self.current_group_index = group_index
-            print(f"Switched to group {group_index}")
-            import copy
-            self.stream_groups[group_index] = copy.deepcopy(self.original_stream_groups[group_index])
-            # 1x1 just takes over the first tile as it is (whatever it is showing) - instant
-            if self.all_groups_labels[group_index] == '1x1' and old_streams:
-                self.stream_groups[group_index] = [old_streams[0]]
-            self.setup_players(self.stream_groups[group_index], old_streams)
-            QTimer.singleShot(1000, self._restore_subs)
+    def _same_size_group(self, group_index, url, step):
+        """With several groups of one size ("2x2", "2x2 BBC"): the one that has the selected channel. Asking for the
+        first one ("2x2") finds it; stepping with LB / RB (`step`) finds it from any of them. Asked for from the group
+        that has it, the other one opens, so every group can still be reached."""
+        def size(label):
+            found = re.match(r'\d+x\d+\b', label)
+            return found.group() if found else None
+        groups = self.original_stream_groups
+        same = [g for g, label in enumerate(self.all_groups_labels)
+                if size(label) and size(label) == size(self.all_groups_labels[group_index])]
+        has_it = [g for g in same if url in [u for _name, u in groups[g]]]
+        if has_it and group_index not in has_it and self.current_group_index not in has_it \
+                and (step or group_index == same[0]):
+            return has_it[0]
+        return group_index
+
+    def switch_group(self, group_index, selected=None, step=False):
+        """Show another group and stay on the same channel. `selected`: the controller's screen; with the mouse or
+        keyboard it is the full-screen one, else the only one with sound. A group without that channel falls back
+        to its first screen, but the channel is remembered and picked up again by the next group that has it.
+        Returns the index of the selected screen."""
+        if not 0 <= group_index < len(self.stream_groups) or group_index == self.current_group_index:
+            return selected or 0
+        old_streams = self.stream_groups[self.current_group_index]
+        audible = [i for i, p in enumerate(self.players) if not p.audio_get_mute()]
+        pad = selected is not None
+        if not pad:
+            selected = self.single_fs_index if self.single_fs_active else audible[0] if len(audible) == 1 else None
+
+        stream, sound = None, len(audible) == 1
+        kept, self._kept_channel = self._kept_channel, None
+        if kept and old_streams and old_streams[0][1] == kept['shown'] and (selected == 0 if pad else not audible):
+            stream = kept['stream']                          # still on the stand-in screen: back to the real choice
+            sound = sound if pad else kept['sound']
+        elif selected is not None and 0 <= selected < len(old_streams):
+            stream = old_streams[selected]
+
+        if stream is not None and self.all_groups_labels[group_index] != '1x1':
+            group_index = self._same_size_group(group_index, stream[1], step)
+        self.current_group_index = group_index
+        print(f"Switched to group {group_index}")
+        streams = list(self.original_stream_groups[group_index])
+        if self.all_groups_labels[group_index] == '1x1' and (stream or old_streams):
+            streams = [stream or old_streams[0]]             # 1x1 shows the selected channel (else the first screen)
+        self.stream_groups[group_index] = streams
+        self.setup_players(streams, old_streams)
+
+        urls = [url for _name, url in streams]
+        found = stream is not None and stream[1] in urls
+        new = urls.index(stream[1]) if found else 0
+        if stream is not None and not found:
+            self._kept_channel = {'stream': stream, 'sound': sound, 'shown': urls[0] if urls else None}
+        if sound and self.players and (found or pad):
+            self.mute_only(new)                              # the selected screen is the one you hear
+        QTimer.singleShot(1000, self._restore_subs)
+        return new
 
     # --- Global Actions ---
     def handle_mute_toggle(self):

@@ -22,7 +22,7 @@ A multi-view player for **Tvheadend**: watch up to 9 live channels at once in a 
 * **Instant Click-to-Mute:** Single-click any video to instantly toggle its audio (and mute all other streams). A clear "VOL" or "MUTE" indicator will flash to confirm your action. 
 * **Interactive Hover Controls:** Move your mouse over any feed to reveal quick actions: Mute, Subtitles, Screenshot, and Fullscreen toggles.
 * **Numpad Quick-Switch:** Press keys `1`–`9` to instantly isolate the corresponding channel, expanding it to full screen and soloing its audio.
-* **Instant Group Switching:** Channels shared between groups keep playing and just move to their new spot (e.g. 3x3 → 2x2), and 1x1 takes over the first tile as-is. Channels a group drops keep playing hidden for a minute, so switching straight back is instant too.
+* **Instant Group Switching:** Channels shared between groups keep playing and just move to their new spot (e.g. 3x3 → 2x2), and 1x1 shows the selected channel (the one you hear; else the first tile). The selected channel stays selected in every group that has it. Channels a group drops keep playing hidden for a minute, so switching straight back is instant too.
 * **Deinterlacing:** Interlaced channels (most Freeview HD is 1080i) are deinterlaced to 50 fps on the GPU; progressive ones are left alone.
 * **Auto-reconnect:** A screen whose stream stops (no new video for 8 seconds, e.g. Tvheadend dropped it) reconnects by itself, waiting longer between tries while it keeps failing.
 * **Background Unloading:** Watch one channel full screen for 5 minutes (1 minute on a Steam Deck) and the hidden channels are stopped to save bandwidth, tuners, CPU and battery. They resume automatically when shown again (set `background_unload_minutes` in the config; `0` disables it).
@@ -95,6 +95,7 @@ background_unload_minutes: 5   # Optional: stop hidden channels after this long 
 stream_groups: # Define groups of channel numbers for quick switching
   3x3: ['101', '102', '103', '104', '105', '204', '203', '107', '106']
   2x2: ['101', '102', '103', '104']
+  2x2 BBC: ['107', '106', '204', '203']   # groups starting with the same size: going to 2x2 opens the one with the selected channel
   BBC News SD: ['231']
 ```
 

@@ -103,6 +103,7 @@ class MpvPlayer:
         self.jumps = 0
         self.first_pic = None        # time of the first picture after play(); cleared once in sync
         self._await_first = False
+        self._announced = False
         self.mpv.register_event_callback(self._on_event)
 
     # --- events ---------------------------------------------------------------------------------------------
@@ -113,7 +114,8 @@ class MpvPlayer:
             if self._await_first:
                 self._await_first = False
                 self.first_pic = time.monotonic()
-                for cb in list(self.playing_callbacks):   # not after a catch-up jump: same channel, no new number
+                announced, self._announced = self._announced, True
+                for cb in [] if announced else list(self.playing_callbacks):   # nor after a catch-up jump: same channel
                     try:
                         cb(None)
                     except Exception as e:
@@ -146,7 +148,7 @@ class MpvPlayer:
             self.last_retune = now
             print(f"catch-up: {buffered:.1f}s behind -> reconnect ({self.media.url.split('/')[-1] if self.media else ''})")
             self._set_speed(1.0)
-            self.play()
+            self.play(reconnect=True)
             return
         if buffered > CATCHUP_JUMP_S and now - self.last_jump > CATCHUP_JUMP_COOLDOWN_S:
             # Far behind (e.g. Tvheadend's ~5 s burst on connect): the newer video is already in mpv's buffer,
@@ -200,7 +202,7 @@ class MpvPlayer:
             name = self.media.url.split('/')[-1].split('?')[0]
             print(f"stall: {name} no new video for {now - self.last_progress:.0f}s -> reconnect (try {self.stall_fails})")
             self._set_speed(1.0)
-            self.play()
+            self.play(reconnect=True)
             self.last_progress = now
             return True
         return False
@@ -230,8 +232,10 @@ class MpvPlayer:
     def get_media(self):
         return _MediaRef(self) if self.media else None
 
-    def play(self):
+    def play(self, reconnect=False):
         self._want_play = True
+        if not reconnect:
+            self._announced = False      # say "playing" (the channel number) once per tune, not on every reconnect
         if self.media is None:
             return -1
         if self.widget is None or self.widget.ctx is None:
